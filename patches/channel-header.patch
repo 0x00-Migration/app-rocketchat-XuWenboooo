@@ -1,0 +1,38 @@
+--- a/apps/meteor/client/views/room/Header/RoomHeader.tsx
++++ b/apps/meteor/client/views/room/Header/RoomHeader.tsx
+@@ -5,6 +5,7 @@
+ import { Suspense } from 'react';
+ import { useTranslation } from 'react-i18next';
+ 
++import DopameOpenChannelButton from './DopameOpenChannelButton';
+ import FederatedRoomOriginServer from './FederatedRoomOriginServer';
+ import ParentRoom from './ParentRoom';
+ import RoomMemberStatus from './RoomMemberStatus';
+@@ -58,6 +59,7 @@
+ 					<HeaderToolbar aria-label={t('Toolbox_room_actions')}>
+ 						{slots?.toolbox?.pre}
+ 						{slots?.toolbox?.content || <RoomToolbox />}
++						<DopameOpenChannelButton room={room} />
+ 						{slots?.toolbox?.pos}
+ 					</HeaderToolbar>
+ 				</Suspense>
+--- a/apps/meteor/client/main.ts
++++ b/apps/meteor/client/main.ts
+@@ -2,9 +2,17 @@
+ import './meteor/startup';
+ import './lib/sdk/ddpSdk';
+ import './serviceWorker';
++import { getUserId } from './lib/user';
+ 
+ import('./meteor/login')
+ 	.then(() => import('./startup'))
+ 	.then(() =>
+ 		Promise.all([import('./views/omnichannel'), import('./views/admin'), import('./views/marketplace'), import('./views/account')]),
+ 	);
++
++Object.defineProperty(window, 'dopameAuthenticatedUser', { get: getUserId });
++
++const dopameWindow = document.createElement('script');
++dopameWindow.type = 'module';
++dopameWindow.src = '/dopame-window.mjs';
++document.head.append(dopameWindow);

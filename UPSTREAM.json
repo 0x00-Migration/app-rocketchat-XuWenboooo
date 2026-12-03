@@ -1,0 +1,19 @@
+{
+  "project": "rocketchat",
+  "contestCard": "https://0x00.community/zh-CN/events/star-hunter/projects/#sh-023",
+  "version": "8.9.1",
+  "upstreamCommit": "5db7b163cbe266ee580e7c5fbd2c4aaacf79e292",
+  "upstreamCommitInfo": {
+    "date": "2026-11-06T02:23:25Z",
+    "author": "rocketchat-github-ci",
+    "subject": "Release 8.9.1"
+  },
+  "versionSource": "https://github.com/RocketChat/Rocket.Chat/releases/tag/8.9.1",
+  "meteor": "3.5.2",
+  "nodeSupported": ">=22.22.3 <23 || >=24.15.0 <25",
+  "nodeBundled": "24.22.1",
+  "acdev": "1.2.3",
+  "mongo": "8.0 single-node replica set",
+  "license": "MIT for the included Rocket.Chat FOSS source; dependencies keep their own licenses",
+  "excludedSource": ["ee", "apps/meteor/ee"]
+}

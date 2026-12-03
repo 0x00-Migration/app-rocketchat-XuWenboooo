@@ -1,0 +1,38 @@
+[
+  {
+    "name": "http",
+    "version": "3.0.0",
+    "arches": "os+web.browser+web.browser.legacy+web.cordova",
+    "url": "https://warehouse.meteor.com/builds/LcfDhGWzcSFC59B4i/1731082446575/tPMG5HJDJe/http-3.0.0-os+web.browser+web.browser.legacy+web.cordova.tgz",
+    "sha256": "b46c0338984ade894972f0b2bccd46e2ef9ee9b49d5201f1a96a3a8e0c91ca20",
+    "file": "http-3.0.0.tgz",
+    "bytes": 55826
+  },
+  {
+    "name": "mongo-decimal",
+    "version": "0.2.0",
+    "arches": "os+web.browser+web.browser.legacy+web.cordova",
+    "url": "https://warehouse.meteor.com/builds/Jy8cb3Wz9JwDNu68u/1731449021332/EYnTKC7J9n/mongo-decimal-0.2.0-os+web.browser+web.browser.legacy+web.cordova.tgz",
+    "sha256": "51330b253d97719430557e808700c9b99aacd57fa17f28877126f86671d3fd99",
+    "file": "mongo-decimal-0.2.0.tgz",
+    "bytes": 74013
+  },
+  {
+    "name": "underscore",
+    "version": "1.6.4",
+    "arches": "os+web.browser+web.browser.legacy+web.cordova",
+    "url": "https://warehouse.meteor.com/builds/Jy8cb3Wz9JwDNu68u/1721065453840/6xvP95XEQK/underscore-1.6.4-os+web.browser+web.browser.legacy+web.cordova.tgz",
+    "sha256": "0bd51cd6ff2fda729b15f619c4baa165cdac56923c4ffda1aae8fe55354be967",
+    "file": "underscore-1.6.4.tgz",
+    "bytes": 138730
+  },
+  {
+    "name": "zodern:types",
+    "version": "1.0.13",
+    "arches": "os+web.browser+web.cordova",
+    "url": "https://warehouse.meteor.com/builds/gK9xYjQvG69nt5jLw/1711060733318/PCxTEwSvR8/zodern:types-1.0.13-os+web.browser+web.cordova.tgz",
+    "sha256": "222cd609bcab96a76ca69359d0b73581a8b9ab32b748cea21e0ffc8e94cdb27c",
+    "file": "zodern_types-1.0.13.tgz",
+    "bytes": 539620
+  }
+]

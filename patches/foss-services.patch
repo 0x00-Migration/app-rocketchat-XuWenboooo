@@ -1,0 +1,112 @@
+--- a/apps/meteor/server/services/startup.ts
++++ b/apps/meteor/server/services/startup.ts
+@@ -1,7 +1,4 @@
+ import { api } from '@rocket.chat/core-services';
+-import { Logger } from '@rocket.chat/logger';
+-import { OmnichannelTranscript, QueueWorker } from '@rocket.chat/omnichannel-services';
+-import { MongoInternals } from 'meteor/mongo';
+ 
+ import { isRunningMs } from '../lib/isRunningMs';
+ import { AISearchService } from './ai-search/service';
+@@ -11,10 +8,10 @@
+ import { CalendarService } from './calendar/service';
+ import { CallHistoryService } from './call-history/service';
+ import { DeviceManagementService } from './device-management/service';
++import { CommunityPresence } from './dopamePresence';
+ import { MediaService } from './image/service';
+ import { ImportService } from './import/service';
+ import { LDAPService } from './ldap/service';
+-import { MediaCallService } from './media-call/service';
+ import { MessageService } from './messages/service';
+ import { MeteorService } from './meteor/service';
+ import { NPSService } from './nps/service';
+@@ -31,12 +28,9 @@
+ import { UploadService } from './upload/service';
+ import { UserService } from './user/service';
+ import { VideoConfService } from './video-conference/service';
+-import { i18n } from '../lib/i18n';
+ import { AuthorizationLivechat } from '../lib/omnichannel/roomAccessValidator.internalService';
+ 
+ export const registerServices = async (): Promise<void> => {
+-	const { db } = MongoInternals.defaultRemoteCollectionDriver().mongo;
+-
+ 	api.registerService(new AppsEngineService());
+ 	api.registerService(new AnalyticsService());
+ 	api.registerService(new AuthorizationLivechat());
+@@ -62,23 +56,14 @@
+ 	api.registerService(new ImportService());
+ 	api.registerService(new OmnichannelAnalyticsService());
+ 	api.registerService(new UserService());
+-	api.registerService(new MediaCallService());
+ 	api.registerService(new CallHistoryService());
+ 	api.registerService(new AISearchService());
+ 
+ 	// if the process is running in micro services mode we don't need to register services that will run separately
+ 	if (!isRunningMs()) {
+-		const { Presence } = await import('@rocket.chat/presence');
+-
+ 		const { Authorization } = await import('@rocket.chat/authorization');
+ 
+-		api.registerService(new Presence());
++		api.registerService(new CommunityPresence());
+ 		api.registerService(new Authorization());
+-
+-		// Run EE services defined outside of the main repo
+-		// Otherwise, monolith would ignore them :(
+-		// Always register the service and manage licensing inside the service (tbd)
+-		api.registerService(new QueueWorker(db, Logger));
+-		api.registerService(new OmnichannelTranscript(Logger, i18n));
+ 	}
+ };
+--- a/apps/meteor/server/lib/omnichannel/QueueManager.ts
++++ b/apps/meteor/server/lib/omnichannel/QueueManager.ts
+@@ -25,10 +25,7 @@
+ import { checkOnlineForDepartment } from './departmentsLib';
+ import { afterInquiryQueued, afterRoomQueued, beforeDelegateAgent, beforeRouteChat, onNewRoom } from './hooks';
+ import { checkOnlineAgents, getOnlineAgents } from './service-status';
+-import { getInquirySortMechanismSetting } from './settings';
+-import { getOmniChatSortQuery } from '../../../app/livechat/lib/inquiries';
+ import { i18n } from '../../../app/utils/lib/i18n';
+-import { dispatchInquiryPosition } from '../../../ee/server/lib/omnichannel/Helper';
+ import { client, shouldRetryTransaction } from '../../database/utils';
+ import { sendNotification } from '../../hooks/messages/sendNotificationsOnMessage';
+ import { settings } from '../../settings';
+@@ -230,7 +227,6 @@
+ 			throw new Error('room-not-found');
+ 		}
+ 
+-		await this.dispatchInquiryPosition(inquiry, newRoom);
+ 	}
+ 
+ 	static async isRoomContactVerified(room: IOmnichannelRoom): Promise<boolean> {
+@@ -391,30 +387,7 @@
+ 			throw new Error('room-not-found');
+ 		}
+ 
+-		await this.dispatchInquiryPosition(inquiry, newRoom);
+ 		return newRoom;
+-	}
+-
+-	static async dispatchInquiryPosition(
+-		inquiry: ILivechatInquiryRecord,
+-		room: AtLeast<IOmnichannelRoom, 'servedBy' | 'departmentId'>,
+-	): Promise<void> {
+-		if (
+-			!room.servedBy &&
+-			inquiry.status !== LivechatInquiryStatus.VERIFYING &&
+-			settings.get('Livechat_waiting_queue') &&
+-			settings.get('Omnichannel_calculate_dispatch_service_queue_statistics')
+-		) {
+-			const [inq] = await LivechatInquiry.getCurrentSortedQueueAsync({
+-				inquiryId: inquiry._id,
+-				department: room.departmentId,
+-				queueSortBy: getOmniChatSortQuery(getInquirySortMechanismSetting()),
+-			});
+-
+-			if (inq) {
+-				void dispatchInquiryPosition(inq);
+-			}
+-		}
+ 	}
+ 
+ 	static async unarchiveRoom(archivedRoom: IOmnichannelRoom) {

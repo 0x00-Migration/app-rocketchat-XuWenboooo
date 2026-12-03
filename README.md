@@ -1,0 +1,136 @@
+# Rocket.Chat for Dopame OS
+
+迁移基线为 Rocket.Chat 8.9.1 LTS 的 FOSS 源码、Meteor 3.5.2、Node 24.22.1 和 `acdev 1.2.3`。采用上游的 Web 聊天界面及 Meteor 服务。测试系统为 2026 年 12 月 3 日发布的 Dopame OS x86_64。[上游版本](https://github.com/RocketChat/Rocket.Chat/releases/tag/8.9.1) · [固定源码](https://github.com/RocketChat/Rocket.Chat/tree/5db7b163cbe266ee580e7c5fbd2c4aaacf79e292)
+
+## 从源码构建与安装
+
+在 Ubuntu 24.04 x86_64 上以普通用户构建。将 `acdev 1.2.3` 和 Bun 1.4.5 放入 `PATH`，准备 Python 3.12、GNU tar、curl、dpkg-deb、make 和 C/C++ 编译器。以下命令与 CI 使用同一构建入口，下载并校验固定源码、Node、Meteor 及所需的 Meteor 包。安装包和校验文件位于工作目录的 `delivery/`。
+
+```bash
+bash build-release.sh /path/to/work
+```
+
+已有构建输入时，将 Node 24.22.1 和 Meteor 3.5.2 放入 `PATH`，并准备固定提交的干净上游副本。以下命令使用两个尚未创建的输出目录。
+
+```bash
+bash build-community.sh /path/to/upstream-8.9.1 /path/to/build
+bash build-package.sh /path/to/build/runtime/bundle /path/to/node-v24.22.1-linux-x64.tar.xz /path/to/delivery
+```
+
+`build-community.sh` 也接受带有已核验 `ROCKETCHAT_SOURCE_SHA256` 的固定提交源码归档。脚本应用上游 FOSS 入口，将 `ee` 与 `apps/meteor/ee` 移出发布树，修正公开入口对这些目录的引用，并把 Dopame 开窗入口加入原页面。需要企业模块的 API 会返回功能不可用。构建脚本核对产物中的包名和文件链接。`build-package.sh` 校验 Node 官方 SHA-256，将 Meteor bundle、Node 和运行所需的 Linux 动态库装入包，并核对解包后的 Node 版本。上游 Rocket.Chat Technologies Corp. 的版权与 MIT 条款保留在 `licenses/`，Node 和依赖的条款随各自组件分发。[Linux 动态库来源](licenses/node-linux-runtime.md)
+
+用来宾的普通桌面账号安装。在同一目录准备 `rocketchat-8.9.1-dopame.1.tar.gz` 和 `SHA256SUMS.txt`，运行以下命令。
+
+```bash
+sha256sum -c SHA256SUMS.txt &&
+  packages="${XDG_DATA_HOME:-$HOME/.local/share}/acde/packages" &&
+  mkdir -p "$packages" &&
+  tar -xzf rocketchat-8.9.1-dopame.1.tar.gz -C "$packages"
+```
+
+准备好下节的 MongoDB 后登录桌面。若安装时桌面已经打开，退出该桌面账号并重新登录。打开「应用」，搜索并启动 Rocket.Chat。空工作区会进入首次设置流程。依次填写管理员和组织信息，然后在「工作区连接方式」选择「完成本地设置」。需要连接 Rocket.Chat Cloud 时，可以在同一页选择云服务入口。
+
+## MongoDB 现场安装
+
+使用现场提供的 MongoDB 8.0 单节点副本集。新建副本集需要现场提供的 `mongod` 和 `mongosh`。在 12 月 3 日官方镜像中，应用与现场 MongoDB 的回环网络隔离。在应用实际挂载的私有目录提供 MongoDB Unix socket。以下命令在同一个普通桌面账号下执行。现场已部署 MongoDB 时，沿用原数据目录和副本集名称，停止原服务后用相同参数重启，并增加 `--unixSocketPrefix` 及 `--filePermissions 0700`。
+
+```bash
+storage="$HOME/.local/share/acde/storage/app-rocketchat"
+database="$HOME/.local/share/rocketchat-mongodb"
+mkdir -p "$storage" "$database"
+mongod --bind_ip 127.0.0.1 --port 27017 --replSet rs0 \
+  --dbpath "$database" --unixSocketPrefix "$storage" --filePermissions 0700 \
+  --logpath "$database/mongod.log" --fork
+```
+
+由现场使用 MongoDB Shell 对新数据目录初始化一次，然后等待检查返回 `true`。已有 `rs0` 时直接检查。
+
+```bash
+mongosh --host 127.0.0.1 --port 27017 --eval \
+  'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+mongosh --host 127.0.0.1 --port 27017 --eval 'db.hello().isWritablePrimary'
+```
+
+将连接地址写入应用私有目录下的 `connection.json`。`directConnection=true` 让 MongoDB 驱动通过同一个 socket 访问单节点副本集。改变数据库名、连接地址或副本集名时，先退出全部 Rocket.Chat 窗口，再修改 `mongoUrl`，保持文件权限为 `0600`，然后重开应用。
+
+```bash
+socket="$storage/mongodb-27017.sock"
+encoded=${socket//\//%2F}
+umask 077
+printf '{"mongoUrl":"mongodb://%s/rocketchat?replicaSet=rs0&directConnection=true"}\n' \
+  "$encoded" > "$storage/connection.json"
+chmod 600 "$storage/connection.json"
+```
+
+开发环境中如果应用可以直接访问 MongoDB，默认连接为 `mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0`。后端日志及验收记录仅保留状态和退出码，省略 MongoDB 凭据。[MongoDB 副本集部署说明](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set/)
+
+应用预检查 PRIMARY 和消息集合的变更流。MongoDB 服务离线、副本集待初始化、凭据或权限错误时，在启动页面查看对应状态。空库首次启动需要生成工作区配置和索引，可能持续数分钟。保留启动窗口，页面会更新等待时间并在服务就绪后自动进入管理员向导。也可以点击「重新检查」。
+
+## 双窗口实时消息
+
+1. 用安装包在干净的 Dopame 来宾完成首次管理员登录。生成本轮专用频道名和两条测试文本。把安装包及来宾镜像的 SHA-256 填入结果文件。
+
+   ```bash
+   node scripts/verify-channel.mjs --prepare two-window-result.json
+   ```
+
+2. 在窗口 A 创建结果文件中的公开频道。点击频道标题栏工具区的 **在新窗口打开此频道**。窗口 B 通过原版频道路由进入同一频道。Dopame 为同一应用共享本地存储，Rocket.Chat 在每个窗口中独立恢复当前账号。两个窗口保持各自的页面和实时连接，共用同一个 Meteor 服务。[Dopame 同应用存储说明](https://docs.dopame.ai/zh/reference/web/#存储)
+3. 用桌面检查记录 A、B 的原生窗口标识（例如 `w4278190082`），填入结果文件的 `nativeWindows.A`、`nativeWindows.B`。分别在两个窗口载入下方的观察脚本，调用 `window.rocketChatChannelCheck.start(两条测试文本组成的数组)`。先核对两窗返回的 `userId`、`roomId`、`connection: "connected"` 和 `streamReady: true`。观察脚本只读取已登录用户 ID、频道状态和本轮测试消息。
+4. 在 A 的输入框键入第一条文本并按 Enter。B 保持原页面，看到文本后键入第二条并按 Enter。A 保持原页面并等回复显示。分别读取 `window.rocketChatChannelCheck.snapshot()`，把输出填入结果文件的 `windows.A`、`windows.B`。保留两窗现场录像或截图与原生窗口标识。观察脚本记录发送操作的时间、对端收到上游消息事件的时间、消息进入页面的时间和页面 ID。
+5. 执行实时核查。脚本从 MongoDB 核对两条消息的 ID、作者、频道、服务端时间及重复数，再与接收窗的事件和页面读回核对。
+
+   ```bash
+   node scripts/verify-channel.mjs --live two-window-result.json connection.json
+   ```
+
+6. 关闭全部 Rocket.Chat 窗口。用 `acdev webs` 记录该应用窗口清空的现场，把零窗口结果和时间填入 `exit.remainingAppWindows`、`exit.at`。从桌面重开应用并回到同一频道。等消息历史加载，重新载入观察脚本，传入同一对文本。保存 `snapshot()` 为结果文件的 `reopened`，执行重开核查。
+
+   ```bash
+   node scripts/verify-channel.mjs --after-reopen two-window-result.json connection.json
+   ```
+
+在运行 `acdev eval` 的终端中，把下面命令里的目标改为 `acdev webs` 列出的对应窗口，再分别加载观察脚本。省略 `connection.json` 时，核查脚本使用默认 MongoDB 连接。
+
+```bash
+acdev eval 'rocketchat#1' - < scripts/observe-channel.js
+```
+
+运行核查脚本前，在源码目录执行 `bun install --frozen-lockfile`。采样时间以 ISO UTC 保存。双窗验收以两次核查及现场证据为准。失败时按频道路径、登录用户、实际频道 ID、订阅、落库、上游事件、页面显示的顺序记录第一个异常。若是在发送后中断，`node scripts/verify-channel.mjs --diagnose two-window-result.json connection.json` 会独立查询两条测试文本的服务端记录。
+
+## 私信、线程和附件
+
+通过 Rocket.Chat 工作区管理为普通成员建立一个测试账号。用上游登录界面分别进入发送方和接收方账号。两窗共享登录时，先后切换用户验证私信；每次都记录当前账号的用户 ID。核实私信房间成员、线程根消息 `tmid` 及表情关联的消息 ID。另做一条无权限操作并检查原消息与管理设置。重开应用后读回上述真实记录。[上游添加用户流程](https://docs.rocket.chat/docs/invite-and-add-users)
+
+点击频道编辑框的附件图标，从系统选择器选取文件，等待预览显示后发送。点已发消息的下载图标，在系统保存面板选定文件位置。上传前和另存后，分别用应用外 `sha256sum` 核对文件摘要，并记录消息 ID。验收时先以管理员配置的上传大小限制触发受控失败，再恢复限制，重新选取同一文件。保存管理员设置时，若界面要求验证身份，请输入当前管理员密码。
+
+12 月 3 日官方镜像的桌面有时未激活文件门户。若点击附件按钮没有弹窗，在已登录的普通用户桌面终端运行 `systemctl --user is-active graphical-session.target xdg-desktop-portal.service`。如果图形会话目标未激活，运行以下命令，再点附件按钮。单元定义放在当前用户的运行时目录，系统重启后会清除。
+
+```bash
+runtime_units="$XDG_RUNTIME_DIR/systemd/user"
+mkdir -p "$runtime_units"
+cat > "$runtime_units/rocketchat-file-portal.target" <<'EOF'
+[Unit]
+Description=Activate the desktop file portal for this session
+BindsTo=graphical-session.target
+Wants=xdg-desktop-portal.service
+After=graphical-session.target
+EOF
+systemctl --user daemon-reload
+systemctl --user start rocketchat-file-portal.target
+```
+
+在复验中，管理员从「我的账户 → 辅助功能与外观」将主题从跟随系统改为深色或浅色并保存，另在工作区设置中改工作区名称。完全退出重开后，从两处界面读回修改值。
+
+可使用 `node scripts/verify-core-state.mjs review.json 上传源文件 下载另存文件 [connection.json]` 独立核对服务端。`review.json` 记录 `packageSha256`、`imageSha256`、`admin` 和 `member` 的 `id` 与 `username`、`channel` 的 `id` 与 `name`、`direct` 的 `roomId` 和双向样本 `fromAdmin`、`fromMember`，以及 `thread` 的 `parent`、`reply`。每条消息样本填写 `id` 与 `text`。另填 `reaction` 的 `messageId` 与 `emoji`、`attachment` 的 `messageId` 与 `fileId`、界面中修改的 `siteName`，以及 `themeAppearance` 的 `dark` 或 `light`。
+
+完成一份干净来宾测试后，独立复验者用同个包的另一份干净来宾重走整套流程。第二遍先保留第一遍的频道、账号、消息、线程和附件，完整走一遍历史读回与追加操作，并记录失败后的恢复结果。首次管理员初始化的独立复验使用单独的空数据库。
+
+## 与上游的差异和已知限制
+
+此包增加了 Dopame 频道开窗入口、独立 MongoDB 副本集的连接与启动状态、首次设置时的本地工作区完成选项，以及普通附件的系统另存。另存沿用 Rocket.Chat 的下载权限和文件内容。本地设置使用 Rocket.Chat 的管理员与组织记录。Rocket.Chat Cloud 相关功能需要主动连接云端，企业功能需要相应的上游发行版。两个原生窗口使用同一 Rocket.Chat 桌面会话。测试两个不同账号时，请按「私信、线程和附件」切换账号。
+
+Dopame FOSS 构建使用固定源码记录生成版本信息。Rocket.Chat 的支持版本公告由服务在运行时向上游获取。该服务不可达时，版本公告可能暂时不可用。
+
+实际更换工作区的站点地址或数据库连接后，上游可能提示 `Unique ID change detected`。确认仍是原工作区时，选择 `Configuration update`，再选择 `Confirm configuration update`。
+
+Codex 用于源码迁移、构建诊断和测试证据整理。

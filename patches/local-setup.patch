@@ -1,0 +1,172 @@
+--- a/packages/ui-client/src/views/setupWizard/steps/RegisterServerStep.tsx
++++ b/packages/ui-client/src/views/setupWizard/steps/RegisterServerStep.tsx
+@@ -1,5 +1,6 @@
++import { Box, Button } from '@rocket.chat/fuselage';
+ import { RegisterServerPage, RegisterOfflinePage } from '@rocket.chat/onboarding-ui';
+-import { useEndpoint, useToastMessageDispatch } from '@rocket.chat/ui-contexts';
++import { useEndpoint, useRole, useToastMessageDispatch } from '@rocket.chat/ui-contexts';
+ import { useMutation, useQuery } from '@tanstack/react-query';
+ import type { ComponentProps } from 'react';
+ import { useState } from 'react';
+@@ -10,6 +11,7 @@
+ import { useSetupWizardContext } from '../contexts/SetupWizardContext';
+ 
+ const SERVER_OPTIONS = {
++	LOCAL: 'LOCAL',
+ 	REGISTERED: 'REGISTERED',
+ 	OFFLINE: 'OFFLINE',
+ };
+@@ -18,7 +20,11 @@
+ 	const { t, i18n } = useTranslation();
+ 	const { currentStep, goToNextStep, setSetupWizardData, registerServer, maxSteps, completeSetupWizard, saveAgreementData } =
+ 		useSetupWizardContext();
+-	const [serverOption, setServerOption] = useState(SERVER_OPTIONS.REGISTERED);
++	const [serverOption, setServerOption] = useState(SERVER_OPTIONS.LOCAL);
++	const [savingLocal, setSavingLocal] = useState(false);
++	const hasAdminRole = useRole('admin');
++	const localMode = serverOption === SERVER_OPTIONS.LOCAL;
++	const chinese = i18n.resolvedLanguage?.startsWith('zh');
+ 	const invalidateLicenseQuery = useInvalidateLicense();
+ 
+ 	const handleRegister: ComponentProps<typeof RegisterServerPage>['onSubmit'] = async (data: {
+@@ -38,6 +44,7 @@
+ 
+ 	const { data: clientKey } = useQuery({
+ 		queryKey: ['setupWizard/clientKey'],
++		enabled: !localMode,
+ 		queryFn: async () => getWorkspaceRegisterData(),
+ 		staleTime: Infinity,
+ 		select: (data) => data.registerData,
+@@ -49,6 +56,7 @@
+ 		isError,
+ 	} = useQuery({
+ 		queryKey: ['setupWizard/registerIntent'],
++		enabled: !localMode,
+ 		queryFn: async () => registerPreIntent(),
+ 		staleTime: Infinity,
+ 		select: (data) => data.offline,
+@@ -75,8 +83,43 @@
+ 		mutate(token);
+ 	};
+ 
++	const finishLocally = async () => {
++		if (!hasAdminRole || savingLocal) return;
++		setSavingLocal(true);
++		try {
++			await completeSetupWizard();
++		} catch {
++			dispatchToastMessage({
++				type: 'error',
++				message: chinese ? '无法保存工作区设置，请重试。' : 'Could not save workspace setup. Try again.',
++			});
++		} finally {
++			setSavingLocal(false);
++		}
++	};
++
++	if (localMode) {
++		return (
++			<Box is='main' style={{ maxWidth: 480, margin: '12vh auto 0', padding: 24 }}>
++				<h1>{chinese ? '工作区连接方式' : 'Workspace connection'}</h1>
++				<p>{chinese ? '本地工作区可使用频道、私信和附件。云服务需要另行连接。' : 'A local workspace supports channels, direct messages, and attachments. You can connect cloud services separately.'}</p>
++				<Box display='flex' flexDirection='column' alignItems='start' gap='x12'>
++					<Button primary type='button' disabled={savingLocal || !hasAdminRole} onClick={finishLocally}>
++						{savingLocal ? (chinese ? '正在保存…' : 'Saving…') : (chinese ? '完成本地设置' : 'Finish local setup')}
++					</Button>
++					<Button type='button' disabled={savingLocal} onClick={() => setServerOption(SERVER_OPTIONS.REGISTERED)}>
++						{chinese ? '连接 Rocket.Chat Cloud' : 'Connect to Rocket.Chat Cloud'}
++					</Button>
++				</Box>
++			</Box>
++		);
++	}
++
+ 	return (
+ 		<I18nextProvider i18n={i18n} defaultNS='onboarding'>
++			<Button type='button' onClick={() => setServerOption(SERVER_OPTIONS.LOCAL)}>
++				{chinese ? '返回工作区连接方式' : 'Back to workspace connection'}
++			</Button>
+ 			{serverOption === SERVER_OPTIONS.OFFLINE ? (
+ 				<RegisterOfflinePage
+ 					termsHref={links.terms}
+--- a/packages/ui-client/src/views/setupWizard/providers/SetupWizardProvider.tsx
++++ b/packages/ui-client/src/views/setupWizard/providers/SetupWizardProvider.tsx
+@@ -191,8 +191,8 @@
+ 	);
+ 
+ 	const completeSetupWizard = useStableCallback(async (): Promise<void> => {
++		await setShowSetupWizard('completed');
+ 		dispatchToastMessage({ type: 'success', message: t('Your_workspace_is_ready') });
+-		return setShowSetupWizard('completed');
+ 	});
+ 
+ 	const value = useMemo(
+--- a/apps/meteor/server/settings/definitions.ts
++++ b/apps/meteor/server/settings/definitions.ts
+@@ -20,7 +20,7 @@
+ import { createLogSettings } from './logs';
+ import { createMessageSettings } from './message';
+ import { createMetaSettings } from './meta';
+-import { createMiscSettings } from './misc';
++import { createMiscSettings, verifyFingerPrint } from './misc';
+ import { createMobileSettings } from './mobile';
+ import { createOauthSettings } from './oauth';
+ import { createOmniSettings } from './omnichannel';
+@@ -76,6 +76,9 @@
+ 	createWebDavSettings(),
+ ]);
+ 
++// Site_Url must exist before the first deployment fingerprint is saved.
++await verifyFingerPrint(false);
++
+ // Run after all the other settings are created since it depends on some of them
+ await Promise.all([
+ 	createFederationSettings(), // Deprecated and not used anymore. Kept for admin UI information purposes. Remove on 8.0
+--- a/apps/meteor/server/settings/misc.ts
++++ b/apps/meteor/server/settings/misc.ts
+@@ -3,14 +3,14 @@
+ import { Logger } from '@rocket.chat/logger';
+ import { Settings } from '@rocket.chat/models';
+ 
+-import { settingsRegistry, settings } from '.';
++import { settingsRegistry } from '.';
+ import { updateAuditedBySystem } from './lib/auditedSettingUpdates';
+ import { notifyOnSettingChangedById } from '../lib/notifyListener';
+ 
+ const logger = new Logger('FingerPrint');
+ 
+-const generateFingerprint = function () {
+-	const siteUrl = settings.get('Site_Url');
++const generateFingerprint = async function () {
++	const siteUrl = await Settings.getValueById('Site_Url');
+ 	const dbConnectionString = process.env.MONGO_URL;
+ 
+ 	const fingerprint = `${siteUrl}${dbConnectionString}`;
+@@ -36,7 +36,7 @@
+ export const verifyFingerPrint = async function (emit = true) {
+ 	const DeploymentFingerPrintRecordHash = await Settings.getValueById('Deployment_FingerPrint_Hash');
+ 
+-	const fingerprint = generateFingerprint();
++	const fingerprint = await generateFingerprint();
+ 
+ 	if (!DeploymentFingerPrintRecordHash) {
+ 		logger.info({ msg: 'Generating fingerprint for the first time', fingerprint });
+@@ -75,8 +75,6 @@
+ 		readonly: true,
+ 	});
+ 
+-	await verifyFingerPrint(false);
+-
+ 	await settingsRegistry.add('Initial_Channel_Created', false, {
+ 		type: 'boolean',
+ 		hidden: true,
+--- a/apps/meteor/client/components/message/content/attachments/structure/AttachmentDownloadBase.tsx
++++ b/apps/meteor/client/components/message/content/attachments/structure/AttachmentDownloadBase.tsx
+@@ -18,6 +18,7 @@
+ 			rel='noopener noreferrer'
+ 			download={title}
+ 			disabled={disabled}
++			data-dopame-save-attachment={!disabled && !props.onClick ? '' : undefined}
+ 			{...props}
+ 		/>
+ 	);
