@@ -23,6 +23,7 @@
   const trace = { sends: [], events: [], displayed: [] };
   let markers = [];
   let started = null;
+  let originalFetch;
   const now = () => new Date().toISOString();
 
   const recordSend = event => {
@@ -30,8 +31,22 @@
         event.metaKey || event.isComposing || event.repeat) return;
     const editor = event.target.closest?.('textarea, [contenteditable="true"]');
     const text = (editor?.value ?? editor?.textContent)?.trim();
-    if (markers.includes(text)) trace.sends.push({ text, at: now() });
+    if (markers.includes(text)) trace.sends.push({ text, at: now(), source: 'composer' });
   };
+
+  function recordActionSend(resource, options) {
+    if (resource === '/api/v1/chat.sendMessage' && options?.method === 'POST' && typeof options.body === 'string') {
+      try {
+        const { message } = JSON.parse(options.body);
+        if (message?.rid === started?.roomId && markers.includes(message.msg)) {
+          trace.sends.push({ text: message.msg, id: message._id, at: now(), source: 'application-action' });
+        }
+      } catch {
+        // A request outside this sample must still reach the original fetch.
+      }
+    }
+    return Reflect.apply(originalFetch, this, arguments);
+  }
 
   const recordEvent = ({ detail }) => {
     if (detail?.rid === started?.roomId && markers.includes(detail.msg)) {
@@ -50,6 +65,7 @@
   });
 
   const stop = () => {
+    if (window.fetch === recordActionSend) window.fetch = originalFetch;
     document.removeEventListener('keydown', recordSend, true);
     window.removeEventListener('new-message', recordEvent);
     observer.disconnect();
@@ -66,6 +82,8 @@
       markers = texts;
       for (const list of Object.values(trace)) list.length = 0;
       started = identity();
+      originalFetch = window.fetch;
+      window.fetch = recordActionSend;
       document.addEventListener('keydown', recordSend, true);
       window.addEventListener('new-message', recordEvent);
       observer.observe(document.body, { subtree: true, childList: true, characterData: true });

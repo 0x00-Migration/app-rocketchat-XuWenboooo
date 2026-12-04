@@ -96,7 +96,10 @@ async function verify(path, connectionPath, mode) {
       requireAt('storage', record.rid === room._id && record.u?._id === live[from].started.userId,
         `${from} stored the marker under a different room or author.`);
       const sends = live[from].sends?.filter(sent => sent.text === text) ?? [];
-      requireAt('send', sends.length === 1, `${from} must record exactly one Enter on its own marker.`);
+      requireAt('send', sends.length === 1, `${from} must record exactly one send of its own marker.`);
+      if (sends[0].source === 'application-action') {
+        requireAt('send', sends[0].id === record._id, `${from} issued a different message ID from the one stored.`);
+      }
       const arriving = live[to].events?.find(event => event.id === record._id && event.text === text &&
         event.rid === room._id && event.author === record.u._id);
       requireAt('event', arriving, `${to} did not record the matching upstream room event for message ${record._id}.`);
@@ -109,6 +112,7 @@ async function verify(path, connectionPath, mode) {
         from,
         to,
         sentAt: sends[0].at,
+        source: sends[0].source ?? 'composer',
         eventAt: arriving.at,
         displayedAt: shown.at,
         serverRecordCount: matches.length,
