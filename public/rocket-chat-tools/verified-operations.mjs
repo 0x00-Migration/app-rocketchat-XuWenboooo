@@ -16,7 +16,7 @@ function required(value, pattern, field) {
 
 const recordId = /^[a-zA-Z0-9_-]{10,64}$/;
 const usernamePattern = /^[a-zA-Z0-9_.-]{1,80}$/;
-const windowId = /^[0-9]{1,16}$/;
+const pageId = /^[a-z0-9]{6,64}$/;
 const textFilename = /^[a-zA-Z0-9_-]{1,75}\.txt$/;
 const stopBeforeWrite = (signal) => {
   if (signal?.aborted) throw new ActionFailure('cancelled', '操作已取消，请求尚未提交。');
@@ -274,24 +274,24 @@ export function rocketChatActionHandlers(currentSession, desktopBridge, fileSyst
       return { ...ready, channelName: channel.name, streamReady: true };
     }),
 
-    'send-channel-message': ({ channelId, fromWindowId, toWindowId, text, messageId }, call) => operate(call, async (_api, userId) => {
+    'send-channel-message': ({ channelId, fromPageId, toPageId, text, messageId }, call) => operate(call, async (_api, userId) => {
       const roomId = required(channelId, recordId, '频道 ID');
       const id = required(messageId, recordId, '去重消息 ID');
       const msg = required(text, /^\S[^\r\n]{0,3999}$/, '频道消息正文');
-      const from = required(fromWindowId, windowId, '发送窗口 ID');
-      const to = required(toWindowId, windowId, '接收窗口 ID');
-      if (from === to) throw new ActionFailure('invalid-input', '请选择两个不同的频道窗口。');
-      const [publisher, peer] = await Promise.all([from, to].map(windowId =>
-        views.wait({ kind: 'ready', windowId, roomId, userId }, call.signal, 2500)));
+      const from = required(fromPageId, pageId, '发送页面 ID');
+      const to = required(toPageId, pageId, '接收页面 ID');
+      if (from === to) throw new ActionFailure('invalid-input', '请选择两个不同的频道页面。');
+      const [publisher, peer] = await Promise.all([from, to].map(pageId =>
+        views.wait({ kind: 'ready', pageId, roomId, userId }, call.signal, 2500)));
       if (!publisher || !peer || publisher.pageId === peer.pageId) {
         throw new ActionFailure('window-not-ready', '两个窗口必须是已登录并完成实时订阅的同一频道页面。');
       }
       stopBeforeWrite(call.signal);
       progress(call, 0.3, '两个原窗口已就绪，正在按指定窗口发送');
-      const sent = await views.send({ windowId: from, roomId, userId, text: msg, messageId: id }, call.signal);
+      const sent = await views.send({ pageId: from, roomId, userId, text: msg, messageId: id }, call.signal);
       if (!sent) throw new ActionFailure('result-unknown', '发送窗口没有响应，请按消息 ID 核对记录后再试。');
       if (sent.error) throw new ActionFailure(sent.error.code, sent.error.message);
-      const received = await views.wait({ kind: 'received', windowId: to, roomId, userId, text: msg, messageId: id }, call.signal);
+      const received = await views.wait({ kind: 'received', pageId: to, roomId, userId, text: msg, messageId: id }, call.signal);
       if (received?.pageId !== peer.pageId) {
         throw new ActionFailure('delivery-unverified', `服务器已确认消息 ${id}，接收窗口未在原页面核对到实时事件与显示。`);
       }

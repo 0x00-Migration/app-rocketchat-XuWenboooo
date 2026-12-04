@@ -18,7 +18,7 @@ export function connectChannelActionViews(publish) {
   const pending = new Map();
   const arrivals = new Map();
   const matches = (view, target) => view && view.roomId === target.roomId && view.userId === target.userId &&
-    (target.openId ? view.openId === target.openId : view.windowId === target.windowId);
+    (target.openId ? view.openId === target.openId : view.pageId === target.pageId);
 
   window.addEventListener('new-message', ({ detail }) => {
     const view = viewIdentity();

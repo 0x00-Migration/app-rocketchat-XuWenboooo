@@ -56,17 +56,17 @@
     },
     {
       "name": "send-channel-message",
-      "description": "从指定 Rocket.Chat 窗口向公开频道发送消息，等待另一个原窗口接收实时事件并实际显示。使用开窗结果返回的两个不同窗口 ID。",
+      "description": "在同一频道的两个原窗口之间发送实时消息。fromPageId 和 toPageId 使用两次开窗返回的 pageId，结果包含接收事件和页面显示。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "channelId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{10,64}$"},
-          "fromWindowId": {"type": "string", "pattern": "^[0-9]{1,16}$"},
-          "toWindowId": {"type": "string", "pattern": "^[0-9]{1,16}$"},
+          "fromPageId": {"type": "string", "pattern": "^[a-z0-9]{6,64}$"},
+          "toPageId": {"type": "string", "pattern": "^[a-z0-9]{6,64}$"},
           "text": {"type": "string", "minLength": 1, "maxLength": 4000},
           "messageId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{10,64}$"}
         },
-        "required": ["channelId", "fromWindowId", "toWindowId", "text", "messageId"],
+        "required": ["channelId", "fromPageId", "toPageId", "text", "messageId"],
         "additionalProperties": false
       },
       "annotations": { "toolRisk": "risky" }

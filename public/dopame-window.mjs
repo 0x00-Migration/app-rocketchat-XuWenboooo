@@ -23,7 +23,7 @@ appWindow.on('request', request => {
 
 window.dopameChannels = {
   get windowId() { return appWindow.id; },
-  pageId: Math.random().toString(36).slice(2),
+  pageId: crypto.randomUUID().replaceAll('-', ''),
   async openChannel(channel, actionOpenId) {
     if (!channelPath(channel)) throw new Error('Invalid channel target');
     return open('rocketchat', {
