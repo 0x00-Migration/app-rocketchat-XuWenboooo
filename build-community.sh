@@ -68,9 +68,10 @@ preserve_runtime() {
 
 # Resolve the locked upstream graph in this build directory and preserve its cache for retries.
 if [[ ! -f .rocketchat-yarn-installed ]]; then
-  # Compile these pinned addons here so their install scripts need no GitHub release assets.
-  NO_PREBUILD=1 MONGOMS_DISABLE_POSTINSTALL=1 npm_config_build_from_source=@sematext/gc-stats \
-    YARN_ENABLE_IMMUTABLE_INSTALLS=true "${yarn[@]}" install --immutable
+  # Pinyin treats any npm_config_build_from_source value as a request to invoke Cargo.
+  env -u npm_config_build_from_source -u BUILD_PINYIN_FROM_SOURCE \
+    NO_PREBUILD=1 MONGOMS_DISABLE_POSTINSTALL=1 YARN_ENABLE_IMMUTABLE_INSTALLS=true \
+    "${yarn[@]}" install --immutable
   deasync="$output/apps/meteor/node_modules/@kaciras/deasync"
   (cd "$deasync" && "$output/node_modules/.bin/node-gyp" rebuild --ensure)
   test -s "$deasync/build/Release/binding.node"
