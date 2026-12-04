@@ -1,3 +1,5 @@
+import { connectChannelActionMailbox } from './channel-action-mailbox.mjs';
+
 const channelHeader = () => document.querySelector('[data-dopame-channel-id]');
 
 function viewIdentity() {
@@ -14,8 +16,6 @@ function viewIdentity() {
 }
 
 export function connectChannelActionViews(publish) {
-  const bus = new BroadcastChannel('rocketchat-channel-actions');
-  const pending = new Map();
   const arrivals = new Map();
   const matches = (view, target) => view && view.roomId === target.roomId && view.userId === target.userId &&
     (target.openId ? view.openId === target.openId : view.pageId === target.pageId);
@@ -39,33 +39,12 @@ export function connectChannelActionViews(publish) {
     return { ...view, ...message, messageId: request.messageId, displayedAt: new Date().toISOString() };
   }
 
-  bus.onmessage = async ({ data }) => {
-    if (data?.direction === 'response') {
-      pending.get(data.callId)?.(data.result);
-      return;
-    }
-    if (data?.direction !== 'request' || !matches(viewIdentity(), data)) return;
-    const result = await readView(data);
-    bus.postMessage({ direction: 'response', callId: data.callId, result });
-  };
+  const deliver = connectChannelActionMailbox(viewIdentity, readView);
 
   async function invoke(request, signal) {
     if (signal?.aborted) return null;
     if (matches(viewIdentity(), request)) return readView(request);
-    const callId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      const finish = (result) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        pending.delete(callId);
-        resolve(result);
-      };
-      const abort = () => finish(null);
-      const timer = setTimeout(abort, request.kind === 'send' ? 46_000 : 400);
-      pending.set(callId, finish);
-      signal?.addEventListener('abort', abort, { once: true });
-      bus.postMessage({ ...request, direction: 'request', callId });
-    });
+    return deliver(request, signal, request.kind === 'send' ? 46_000 : 1600);
   }
 
   return {
