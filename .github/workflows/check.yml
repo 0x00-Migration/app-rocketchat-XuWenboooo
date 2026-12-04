@@ -33,12 +33,15 @@ jobs:
       - run: acdev --version
       - name: Check and build the complete installation archive
         run: bash build-release.sh "$RUNNER_TEMP/rocketchat-release"
+      - name: Include the tested installation instructions
+        run: cp -- README.md "$RUNNER_TEMP/rocketchat-release/delivery/README.md"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ github.sha }}
           path: |
             ${{ runner.temp }}/rocketchat-release/delivery/rocketchat-8.9.1-dopame.1.tar.gz
             ${{ runner.temp }}/rocketchat-release/delivery/SHA256SUMS.txt
+            ${{ runner.temp }}/rocketchat-release/delivery/README.md
             ${{ runner.temp }}/rocketchat-release/delivery/package-build.log
             ${{ runner.temp }}/rocketchat-release/community/build.log
             ${{ runner.temp }}/rocketchat-release/community/foss-bundle-inventory.json
