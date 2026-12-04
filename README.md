@@ -83,13 +83,13 @@ chmod 600 "$storage/connection.json"
    node scripts/verify-channel.mjs --live two-window-result.json connection.json
    ```
 
-6. 关闭全部 Rocket.Chat 窗口。用 `acdev webs` 记录该应用窗口清空的现场，把零窗口结果和时间填入 `exit.remainingAppWindows`、`exit.at`。从桌面重开应用并回到同一频道。等消息历史加载，重新载入观察脚本，传入同一对文本。保存 `snapshot()` 为结果文件的 `reopened`，执行重开核查。
+6. 关闭全部 Rocket.Chat 窗口。运行 `acdev inspect --all`，确认窗口列表已没有 `[app=rocketchat]`。把零窗口结果和时间填入 `exit.remainingAppWindows`、`exit.at`。从桌面重开应用并回到同一频道。等消息历史加载，重新载入观察脚本，传入同一对文本。保存 `snapshot()` 为结果文件的 `reopened`，执行重开核查。
 
    ```bash
    node scripts/verify-channel.mjs --after-reopen two-window-result.json connection.json
    ```
 
-在运行 `acdev eval` 的终端中，把下面命令里的目标改为 `acdev webs` 列出的对应窗口，再分别加载观察脚本。省略 `connection.json` 时，核查脚本使用默认 MongoDB 连接。
+用 `acdev inspect --all` 记录原生窗口标识。运行 `acdev eval` 时，使用 `acdev webs` 列出的页面目标。如果该环境拒绝列出页面，分别尝试 `rocketchat#1` 和 `rocketchat#2`。用观察结果中的频道 ID 和两个不同的 `pageId` 核对监听页面。省略 `connection.json` 时，核查脚本使用默认 MongoDB 连接。
 
 ```bash
 acdev eval 'rocketchat#1' - < scripts/observe-channel.js
@@ -103,7 +103,7 @@ acdev eval 'rocketchat#1' - < scripts/observe-channel.js
 
 切换账号后，如果登录页显示 `You’re offline`，点击页面上的 `Connect`，等提示收起后再登录。
 
-点击频道编辑框的附件图标，从系统选择器选取文件，等待预览显示后发送。点已发消息的下载图标，在系统保存面板选定文件位置。上传前和另存后，分别用应用外 `sha256sum` 核对文件摘要，并记录消息 ID。验收时先以管理员配置的上传大小限制触发受控失败，再恢复限制，重新选取同一文件。保存管理员设置时，若界面要求验证身份，请输入当前管理员密码。
+点击频道编辑框的附件图标，从系统选择器选取文件，等待预览显示后发送。点已发消息的下载图标，在系统保存面板选定文件位置。上传前和另存后，分别用应用外 `sha256sum` 核对文件摘要，并记录消息 ID。验收时先以管理员配置的上传大小限制触发受控失败，再恢复限制，从编辑框移除失败的条目，重新选取同一文件。如果页面仍提示旧的限额，关闭所有 Rocket.Chat 窗口，从桌面重开并回到原频道重试。保存管理员设置时，若界面要求验证身份，请输入当前管理员密码。
 
 12 月 3 日官方镜像的桌面有时未激活文件门户。若点击附件按钮没有弹窗，在已登录的普通用户桌面终端运行 `systemctl --user is-active graphical-session.target xdg-desktop-portal.service`。如果图形会话目标未激活，运行以下命令，再点附件按钮。单元定义放在当前用户的运行时目录，系统重启后会清除。
 
