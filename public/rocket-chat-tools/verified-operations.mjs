@@ -144,6 +144,15 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
         const fullName = required(name, /^\S[^\r\n]{0,79}$/, '管理员全名');
         const organization = required(organizationName, /^\S[^\r\n]{0,79}$/, '组织名称');
         required(password, /^[\s\S]{8,128}$/, '测试密码');
+        const status = await fetch('/api/v1/setupWizard.parameters', {
+          signal: AbortSignal.timeout(6000),
+          credentials: 'same-origin',
+        });
+        const wizardState = status.ok ? await status.json() : null;
+        if (wizardState?.success !== true || !Array.isArray(wizardState.settings) ||
+            wizardState.serverAlreadyRegistered || wizardState.settings.some(setting => setting._id === 'Organization_Name' && setting.value)) {
+          throw new ActionFailure('setup-not-available', '服务端未确认可以执行首次本地初始化。');
+        }
         stopBeforeWrite(call.signal);
         progress(call, 0.2, '正在按首次向导规则创建工作区管理员');
         let registration;
@@ -163,6 +172,9 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
         await new Promise((resolve, reject) => {
           login.loginWithPassword(address, password, (error) => error ? reject(error) : resolve());
         });
+        for (let attempt = 0; attempt < 20 && !currentSession()?.userId; attempt += 1) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
         return operate(call, async (api, adminId) => {
           const { user } = await api(`users.info?userId=${encodeURIComponent(adminId)}`);
           if (user?._id !== adminId || user.username !== owner || !user.roles?.includes('admin')) {
