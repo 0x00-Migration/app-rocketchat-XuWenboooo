@@ -24,6 +24,36 @@ const stopBeforeWrite = (signal) => {
 
 const progress = (call, value, text) => call.progress?.(value, text);
 
+function workspaceLogin() {
+  const meteor = window.Meteor ?? window.Package?.meteor?.Meteor;
+  if (typeof meteor?.loginWithPassword !== 'function') {
+    throw new ActionFailure('login-not-ready', 'Rocket.Chat 的登录模块尚未就绪。');
+  }
+  if (meteor.status?.().status === 'offline') {
+    throw new ActionFailure('workspace-window-inactive', '请恢复 Rocket.Chat 窗口并退出系统总览，再核对当前登录状态。');
+  }
+  return meteor;
+}
+
+async function loginWithPassword(meteor, identifier, password, signal) {
+  stopBeforeWrite(signal);
+  const timeout = AbortSignal.timeout(25_000);
+  const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let interrupted;
+  try {
+    await new Promise((resolve, reject) => {
+      interrupted = () => reject(new ActionFailure('login-result-unknown', '登录尚未返回结果，请先核对当前 Rocket.Chat 账号。'));
+      waiting.addEventListener('abort', interrupted, { once: true });
+      meteor.loginWithPassword(identifier, password, (error) => {
+        if (error) reject(new ActionFailure('login-rejected', 'Rocket.Chat 登录失败，请检查测试账号、密码或两步验证提示。'));
+        else resolve();
+      });
+    });
+  } finally {
+    waiting.removeEventListener('abort', interrupted);
+  }
+}
+
 async function digest(bytes) {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -67,7 +97,7 @@ async function readTextAttachment(response, limit) {
   return bytes;
 }
 
-export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
+export function rocketChatActionHandlers(currentSession, desktopBridge, fileSystem) {
   async function operate(call, action) {
     const session = currentSession();
     if (!session?.userId || !session?.authToken) {
@@ -129,12 +159,8 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
   return {
     'initialize-local-admin': async ({ username, name, email, password, organizationName }, call) => {
       try {
-        if (location.pathname !== '/setup-wizard/1' || currentSession()?.userId) {
+        if (!/^\/setup-wizard(?:\/\d+)?$/.test(location.pathname)) {
           throw new ActionFailure('setup-not-available', '请在未初始化的首次管理员向导运行此动作。');
-        }
-        const login = window.Meteor ?? window.Package?.meteor?.Meteor;
-        if (typeof login?.loginWithPassword !== 'function') {
-          throw new ActionFailure('setup-not-ready', '首次设置的登录模块尚未就绪。');
         }
         const owner = required(username, usernamePattern, '管理员用户名');
         if (['admin', 'all', 'here'].includes(owner.toLowerCase())) {
@@ -144,41 +170,43 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
         const fullName = required(name, /^\S[^\r\n]{0,79}$/, '管理员全名');
         const organization = required(organizationName, /^\S[^\r\n]{0,79}$/, '组织名称');
         required(password, /^[\s\S]{8,128}$/, '测试密码');
-        const status = await fetch('/api/v1/setupWizard.parameters', {
-          signal: AbortSignal.timeout(6000),
-          credentials: 'same-origin',
-        });
-        const wizardState = status.ok ? await status.json() : null;
-        if (wizardState?.success !== true || !Array.isArray(wizardState.settings) ||
-            wizardState.serverAlreadyRegistered || wizardState.settings.some(setting => setting._id === 'Organization_Name' && setting.value)) {
-          throw new ActionFailure('setup-not-available', '服务端未确认可以执行首次本地初始化。');
-        }
-        stopBeforeWrite(call.signal);
-        progress(call, 0.2, '正在按首次向导规则创建工作区管理员');
-        let registration;
-        try {
-          const response = await fetch('/api/v1/users.register', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
+        if (!currentSession()?.userId) {
+          const meteor = workspaceLogin();
+          const status = await fetch('/api/v1/setupWizard.parameters', {
+            signal: AbortSignal.timeout(6000),
             credentials: 'same-origin',
-            body: JSON.stringify({ username: owner, name: fullName, email: address, pass: password }),
-            signal: AbortSignal.timeout(20_000),
           });
-          registration = response.ok && (await response.json()).success === true;
-        } catch {
-          throw new ActionFailure('result-unknown', '注册未返回可核对结果，请从首次向导检查后再重试。');
-        }
-        if (!registration) throw new ActionFailure('registration-rejected', '上游首次注册未通过，请检查用户名、邮箱和密码规则。');
-        await new Promise((resolve, reject) => {
-          login.loginWithPassword(address, password, (error) => error ? reject(error) : resolve());
-        });
-        for (let attempt = 0; attempt < 20 && !currentSession()?.userId; attempt += 1) {
-          await new Promise(resolve => setTimeout(resolve, 100));
+          const wizardState = status.ok ? await status.json() : null;
+          if (wizardState?.success !== true || !Array.isArray(wizardState.settings) ||
+              wizardState.serverAlreadyRegistered || wizardState.settings.some(setting => setting._id === 'Organization_Name' && setting.value)) {
+            throw new ActionFailure('setup-not-available', '服务端未确认可以执行首次本地初始化。');
+          }
+          stopBeforeWrite(call.signal);
+          progress(call, 0.2, '正在按首次向导规则创建工作区管理员');
+          let registration;
+          try {
+            const response = await fetch('/api/v1/users.register', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({ username: owner, name: fullName, email: address, pass: password }),
+              signal: AbortSignal.timeout(20_000),
+            });
+            registration = response.ok && (await response.json()).success === true;
+          } catch {
+            throw new ActionFailure('result-unknown', '注册未返回可核对结果，请从首次向导检查后再重试。');
+          }
+          if (!registration) throw new ActionFailure('registration-rejected', '首次注册未通过。请核对现有管理员以及用户名、邮箱和密码规则。');
+          progress(call, 0.4, '管理员已建立，正在进入工作区');
+          await loginWithPassword(meteor, address, password, call.signal);
         }
         return operate(call, async (api, adminId) => {
           const { user } = await api(`users.info?userId=${encodeURIComponent(adminId)}`);
           if (user?._id !== adminId || user.username !== owner || !user.roles?.includes('admin')) {
             throw new ActionFailure('not-admin', '该账号没有通过首次工作区管理员角色校验。');
+          }
+          if ((await api('settings/Show_Setup_Wizard')).value !== 'in_progress') {
+            throw new ActionFailure('setup-not-available', '该工作区的首次向导当前不需要完成。');
           }
           progress(call, 0.65, '已确认管理员，正在保存本地工作区设置');
           for (const [setting, value] of [['Organization_Email', address], ['Organization_Name', organization], ['Show_Setup_Wizard', 'completed']]) {
@@ -192,6 +220,24 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
       } catch (error) {
         if (error instanceof ActionFailure) return { error: { code: error.code, message: error.message } };
         return { error: { code: 'setup-interrupted', message: '管理员注册或登录中断，请打开向导检查工作区状态。' } };
+      }
+    },
+
+    'sign-in-workspace': async ({ username, password }, call) => {
+      try {
+        const userName = required(username, usernamePattern, '工作区用户名');
+        required(password, /^[\s\S]{1,128}$/, '密码');
+        await loginWithPassword(workspaceLogin(), { username: userName }, password, call.signal);
+        return operate(call, async (api, userId) => {
+          const { user } = await api(`users.info?userId=${encodeURIComponent(userId)}`);
+          if (user?._id !== userId || user.username !== userName) {
+            throw new ActionFailure('wrong-session', '当前桌面会话的用户与请求不一致。');
+          }
+          return { userId, username: user.username, roles: user.roles };
+        });
+      } catch (error) {
+        if (error instanceof ActionFailure) return { error: { code: error.code, message: error.message } };
+        return { error: { code: 'login-result-unknown', message: '登录中断，请先核对当前 Rocket.Chat 账号。' } };
       }
     },
 
@@ -209,11 +255,21 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
       const { channel } = await api(`channels.info?roomId=${encodeURIComponent(roomId)}`);
       if (channel?._id !== roomId || !channel.name) throw new ActionFailure('unknown-channel', '未能确认目标公开频道。');
       stopBeforeWrite(call.signal);
-      const { window: nativeId } = await desktop.openChannel({ type: 'c', name: channel.name });
-      progress(call, 0.5, '窗口已打开，等待登录与实时订阅');
-      const windowId = String(nativeId);
-      const ready = await views.wait({ kind: 'ready', roomId, userId, windowId }, call.signal, 18_000);
-      if (!ready) throw new ActionFailure('window-not-ready', `窗口 ${windowId} 尚未进入频道或实时订阅未就绪。`);
+      const desktop = desktopBridge();
+      if (typeof desktop?.openChannel !== 'function') {
+        throw new ActionFailure('window-bridge-unavailable', '桌面开窗模块尚未加载，请等待应用完全打开。');
+      }
+      const openId = crypto.randomUUID();
+      progress(call, 0.2, '正在请求新的 Rocket.Chat 窗口');
+      try {
+        await desktop.openChannel({ type: 'c', name: channel.name }, openId);
+      } catch (error) {
+        console.warn('Rocket.Chat channel window request:', error?.name, error?.message);
+        throw new ActionFailure('window-open-failed', '桌面未接受频道开窗请求，请核对 Rocket.Chat 的窗口状态。');
+      }
+      progress(call, 0.5, '窗口请求已接受，等待新页面登录与实时订阅');
+      const ready = await views.wait({ kind: 'ready', roomId, userId, openId }, call.signal, 30_000);
+      if (!ready) throw new ActionFailure('window-not-ready', '新窗口尚未确认同一账号和频道的实时订阅，继续发送前请核对窗口。');
       progress(call, 1, '频道窗口已登录并开始接收实时消息');
       return { ...ready, channelName: channel.name, streamReady: true };
     }),
@@ -263,7 +319,7 @@ export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
       const id = required(messageId, recordId, '去重消息 ID');
       const { user } = await api(`users.info?username=${encodeURIComponent(username)}`);
       if (user?.username !== username || !user._id || user._id === sender) {
-        throw new ActionFailure('unknown-recipient', '未能确认指定的私信收件人。');
+        throw new ActionFailure('unknown-recipient', '未能确认私信收件人，请使用对方在 Rocket.Chat 中的用户名。');
       }
       progress(call, 0.35, `正在确认与 ${username} 的会话`);
       const { room } = await api('im.create', { body: { username }, changes: true });

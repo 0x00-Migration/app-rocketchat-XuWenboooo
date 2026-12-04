@@ -3,7 +3,7 @@ import { rocketChatActionHandlers } from './verified-operations.mjs';
 import('acde:actions').then(({ actions }) => {
   const handlers = rocketChatActionHandlers(
     () => ({ userId: window.dopameAuthenticatedUser, authToken: localStorage.getItem('Meteor.loginToken') }),
-    window.dopameChannels,
+    () => window.dopameChannels,
     async () => (await import('acde:fs')).fs,
   );
   for (const [name, action] of Object.entries(handlers)) actions.handle(name, action);

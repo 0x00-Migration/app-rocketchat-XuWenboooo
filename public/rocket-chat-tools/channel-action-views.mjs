@@ -2,12 +2,14 @@ const channelHeader = () => document.querySelector('[data-dopame-channel-id]');
 
 function viewIdentity() {
   const data = channelHeader()?.dataset;
-  if (!data || data.dopameConnection !== 'connected' || data.dopameStreamReady !== 'true') return null;
+  if (!data || data.dopameConnection !== 'connected' || data.dopameStreamReady !== 'true' ||
+      !/^[1-9][0-9]*$/.test(data.dopameWindowId ?? '')) return null;
   return {
     windowId: data.dopameWindowId,
     pageId: data.dopamePageId,
     roomId: data.dopameChannelId,
     userId: data.dopameUserId,
+    openId: sessionStorage.getItem('dopame:channel-action-open'),
   };
 }
 
@@ -15,8 +17,8 @@ export function connectChannelActionViews(publish) {
   const bus = new BroadcastChannel('rocketchat-channel-actions');
   const pending = new Map();
   const arrivals = new Map();
-  const matches = (view, target) => view && view.windowId === target.windowId &&
-    view.roomId === target.roomId && view.userId === target.userId;
+  const matches = (view, target) => view && view.roomId === target.roomId && view.userId === target.userId &&
+    (target.openId ? view.openId === target.openId : view.windowId === target.windowId);
 
   window.addEventListener('new-message', ({ detail }) => {
     const view = viewIdentity();

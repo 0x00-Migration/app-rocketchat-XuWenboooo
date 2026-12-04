@@ -12,15 +12,24 @@ function channelPath({ type, name }) {
 appWindow.on('request', request => {
   if (request?.kind !== 'open-channel') return;
   const path = channelPath(request);
-  if (path && location.pathname !== path) location.replace(path);
+  if (!path) return;
+  if (typeof request.actionOpenId === 'string' && /^[a-f\d-]{36}$/.test(request.actionOpenId)) {
+    sessionStorage.setItem('dopame:channel-action-open', request.actionOpenId);
+  } else {
+    sessionStorage.removeItem('dopame:channel-action-open');
+  }
+  if (location.pathname !== path) location.replace(path);
 });
 
 window.dopameChannels = {
-  windowId: appWindow.id,
+  get windowId() { return appWindow.id; },
   pageId: Math.random().toString(36).slice(2),
-  async openChannel(channel) {
+  async openChannel(channel, actionOpenId) {
     if (!channelPath(channel)) throw new Error('Invalid channel target');
-    return open('rocketchat', { kind: 'open-channel', type: channel.type, name: channel.name }, { newWindow: true });
+    return open('rocketchat', {
+      kind: 'open-channel', type: channel.type, name: channel.name,
+      ...(actionOpenId ? { actionOpenId } : {}),
+    }, { newWindow: true });
   },
 };
 window.dispatchEvent(new Event('dopame:channels-ready'));

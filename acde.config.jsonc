@@ -12,7 +12,7 @@
   "actions": [
     {
       "name": "initialize-local-admin",
-      "description": "在首次向导建立并登录管理员，完成本地工作区设置。仅用于未初始化的工作区，测试请用一次性密码。",
+      "description": "在未初始化的工作区建立并登录首位管理员，完成本地向导。参数为 name（显示名）、username、email、password（测试用一次性密码）和 organizationName（组织名）。返回管理员 ID 和向导状态。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -23,6 +23,20 @@
           "organizationName": {"type": "string", "minLength": 1, "maxLength": 80}
         },
         "required": ["username", "name", "email", "password", "organizationName"],
+        "additionalProperties": false
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "sign-in-workspace",
+      "description": "通过 Rocket.Chat 正常登录界面流程切换到用户明确提供的账号。参数是 username 和 password。返回实际会话用户的 ID、用户名和角色。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,80}$"},
+          "password": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "required": ["username", "password"],
         "additionalProperties": false
       },
       "annotations": { "toolRisk": "risky" }
@@ -132,11 +146,11 @@
     },
     {
       "name": "send-direct-message",
-      "description": "向指定 Rocket.Chat 用户发送一条私信，返回消息 ID 和私信房间 ID。",
+      "description": "向指定 Rocket.Chat 用户发送一条私信。recipient 使用收件人的用户名。返回消息 ID、私信房间 ID 和双方用户 ID。",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "recipient": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,80}$" },
+          "recipient": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,80}$", "description": "Rocket.Chat 用户名，例如 rc-review-member-4812。" },
           "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
           "messageId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10,64}$" }
         },
