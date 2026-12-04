@@ -315,7 +315,8 @@ const proxy = createServer((incoming, outgoing) => {
     outgoing.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Rocket.Chat 服务状态</title>` +
       `<main><h1>Rocket.Chat</h1><p id="boot-status" role="status">${messages[phase]}</p>` +
       '<p id="boot-elapsed"></p><button id="boot-retry" type="button">重新检查</button></main>' +
-      '<script src="/__dopame/status.js" defer></script></html>');
+      '<script src="/__dopame/status.js" defer></script>' +
+      '<script src="/rocket-chat-tools/register.mjs" type="module"></script></html>');
     return;
   }
   const remote = request({ ...upstream, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {

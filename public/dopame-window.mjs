@@ -103,3 +103,6 @@ if (typeof window.showSaveFilePicker === 'function') {
     void saveAttachment(download, anchor.download.split(/[\\/]/).at(-1) || 'attachment');
   }, { capture: true });
 }
+
+import('/rocket-chat-tools/panel.mjs').catch((error) => console.warn('Rocket.Chat channel tools:', error.message));
+import('/rocket-chat-tools/register.mjs').catch((error) => console.warn('Rocket.Chat actions:', error.message));

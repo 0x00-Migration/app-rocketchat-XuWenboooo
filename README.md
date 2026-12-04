@@ -123,7 +123,30 @@ systemctl --user start rocketchat-file-portal.target
 
 可使用 `node scripts/verify-core-state.mjs review.json 上传源文件 下载另存文件 [connection.json]` 独立核对服务端。`review.json` 记录 `packageSha256`、`imageSha256`、`admin` 和 `member` 的 `id` 与 `username`、`channel` 的 `id` 与 `name`、`direct` 的 `roomId` 和双向样本 `fromAdmin`、`fromMember`，以及 `thread` 的 `parent`、`reply`。每条消息样本填写 `id` 与 `text`。另填 `reaction` 的 `messageId` 与 `emoji`、`attachment` 的 `messageId` 与 `fileId`、界面中修改的 `siteName`，以及 `themeAppearance` 的 `dark` 或 `light`。
 
-完成一份干净来宾测试后，独立复验者用同个包的另一份干净来宾重走整套流程。第二遍先保留第一遍的频道、账号、消息、线程和附件，完整走一遍历史读回与追加操作，并记录失败后的恢复结果。首次管理员初始化的独立复验使用单独的空数据库。
+独立复验者在干净来宾按本 README 完成首装和第一条业务操作。质量复验在同一次安装上连续完整执行两遍。第二遍先读回第一遍留下的频道、账号、消息、线程和附件，再追加实际业务，并记录失败后的恢复结果。首次管理员初始化使用空数据库。
+
+## 频道工具
+
+在公开频道标题栏打开「频道工具」。以下操作沿用当前登录账号的频道和文件权限。
+
+- **频道快照差异**。先导出最近 100 条消息的快照，编辑一条原消息并发送一条新消息，再导出第二份。在「逐条比较」中按时间选入两份文件，检查原消息的同一 ID 是否列在修改项，新增消息是否列在新增项。两个快照的取样范围可以不同，后份未收录的记录单独列出。
+- **核验这条消息的附件**。在「已显示的普通附件」中选择原消息的附件，选入已另存的文件并点击「逐字节核验」。再选择一份大小相同但内容被改过的文件，核对匹配字节数和首个差异位置。此操作比较文件内容，选择文件不会向频道发消息。
+- **线程交接清单**。从一条原消息打开已有回复的线程，然后打开「频道工具」。选择原回复、处理人和事项，记录待处理或完成。完全退出后用同一桌面账号重开原线程，查看未处理数量，并点「查看原回复」回到对应记录。清单保存在当前桌面账号，不同步给其他 Rocket.Chat 账号。
+- **离线归档完整性**。频道上显示两份普通附件时，导出附件清单，并从原消息另存附件。用清单和两份另存件核对，再只选其中一份，确认缺失项显示关联消息和附件 ID。补齐后重新核对。清单支持单份不超过 16 MiB 的附件，原文件名重合时按清单写出的名称保存。
+
+## 官方动作
+
+在桌面打开并登录 Rocket.Chat 后，可以用官方动作接口创建公开频道、向指定用户发私信或发布文本附件。动作沿用当前 Rocket.Chat 会话权限。若系统提示批准，请先核对告知的操作和目标。创建频道返回实际频道 ID。私信须指定用户名、正文和本次消息的唯一 ID。文本附件须指定公开频道 ID、以 `.txt` 结尾的文件名和文件内容，返回实际消息、附件 ID 及内容 SHA-256。遇到网络中断，先从目标房间核对写入结果，再决定是否重试。
+
+官方来宾中连接会话后，可在 `acdev 1.2.3` 用以下命令发起动作试验。用独立的测试名称和账号替换示例值。
+
+```bash
+acdev call manager apps.operate - --session vm <<'JSON'
+{"app":"rocketchat","action":"create-public-channel","args":{"name":"dopame-action-demo"},"for":{"id":"dopa","session":"rocket-chat-replay","run":"create-demo"},"call":"rocket-chat-create-demo"}
+JSON
+```
+
+另两个动作分别为 `send-direct-message`，参数是 `recipient`、`text`、`messageId`，以及 `post-text-attachment`，参数是 `channelId`、`name`、`text`。独立核对时，从普通桌面查看实际业务结果，并以 MongoDB 确认返回的消息、作者及房间对应。加分中的总管自然语言操作需由实际总管完成整张核心清单。
 
 ## 与上游的差异和已知限制
 

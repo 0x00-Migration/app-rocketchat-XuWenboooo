@@ -51,6 +51,10 @@ test -x "$output/rocketchat/backend/node/bin/node"
 test -s "$output/rocketchat/backend/meteor/main.js"
 test -s "$output/rocketchat/web/dopame-window.mjs"
 
+# The built output owns both copies. Free the staging copies before the extraction check.
+test ! -L "$output/rocketchat/backend/meteor" && test ! -L "$output/rocketchat/backend/node"
+rm -rf -- "$stage/meteor" "$stage/node"
+
 cd -- "$output"
 tar --sort=name --mtime='UTC 2026-12-03' --owner=0 --group=0 --numeric-owner -cf - rocketchat | \
   gzip -n > rocketchat-8.9.1-dopame.1.tar.gz
