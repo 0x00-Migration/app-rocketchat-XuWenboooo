@@ -136,17 +136,26 @@ systemctl --user start rocketchat-file-portal.target
 
 ## 官方动作
 
-在桌面打开并登录 Rocket.Chat 后，可以用官方动作接口创建公开频道、向指定用户发私信或发布文本附件。动作沿用当前 Rocket.Chat 会话权限。若系统提示批准，请先核对告知的操作和目标。创建频道返回实际频道 ID。私信须指定用户名、正文和本次消息的唯一 ID。文本附件须指定公开频道 ID、以 `.txt` 结尾的文件名和文件内容，返回实际消息、附件 ID 及内容 SHA-256。遇到网络中断，先从目标房间核对写入结果，再决定是否重试。
+按照赛方 FAQ Q16–Q18，在真实系统总管的对话中提交下表的自然语言任务。使用同一个工作区和本轮的真实返回 ID。首次初始化前从桌面打开 Rocket.Chat，等候空库显示管理员向导。其余动作沿用桌面会话的登录与 Rocket.Chat 的权限。出现系统批准提示时核对告知的操作和目标。只使用隔离测试账号及一次性密码。
 
-官方来宾中连接会话后，可在 `acdev 1.2.3` 用以下命令发起动作试验。用独立的测试名称和账号替换示例值。
+每轮将示例里的 `4812` 替换为同一个新的数字后缀。按顺序逐行交给总管，比较工具回执与独立业务读回。
+
+| 项目卡核心 | 给总管的任务 | 声明的动作与预期结果 |
+| --- | --- | --- |
+| 首次建管理员 | 在空工作区建立本地管理员 Rocket Review Owner，用户名 `rc-review-owner-4812`，邮箱 `rc-review-owner-4812@example.test`，一次性测试密码 `RcOwner-4812-Temp!`，组织 `Rocket Review 4812`。完成向导并报出该管理员和工作区状态。 | `initialize-local-admin` 接收 `username`、`name`、`email`、`password`、`organizationName`，返回实际 `adminId`、包含 `admin` 的角色和 `setup=completed`。从页面或服务端匹配用户名和组织设置。 |
+| 建频道，两个窗口实时聊天 | 创建公开频道 `rc-review-4812`。用新频道 ID 打开两次，记作 A 和 B。让 A 向 B 发送 `RC-LIVE-4812-A`。B 在原页面收到后，请从 B 回复 `RC-LIVE-4812-B`，确认 A 原页面收到。消息 ID 分别用 `rc-live-4812-a` 和 `rc-live-4812-b`。 | `create-public-channel` 接收 `name`。两次 `open-channel-window` 用返回的 `channelId`，核对不同 `windowId` 和 `pageId`、相同 `userId` 和 `roomId`，且已实时订阅。两次 `send-channel-message` 接收 `channelId`、`fromWindowId`、`toWindowId`、`text`、`messageId`，第二次交换窗口 ID。每次结果包含同一个对端页面的真实事件和显示时间。独立核对库内两条 ID 各一份，完全退出重开后确认历史。 |
+| 私信、讨论串、表情回应 | 建立普通成员 Rocket Review Member，用户名 `rc-review-member-4812`，邮箱 `rc-review-member-4812@example.test`，一次性密码 `RcMember-4812-Temp!`。私信该成员 `RC-DM-4812`，消息 ID `rc-dm-msg-4812`。回到原频道，在 A 的实际消息 ID 下回复 `RC-THREAD-4812`，回复 ID `rc-thread-4812`。给父消息加 👍 并读回。 | `create-workspace-member` 返回含 `user` 的普通角色。用 `send-direct-message` 的 `recipient`、`text`、`messageId` 核对私信两位参与人、作者与房间。用 `send-thread-reply` 的 `channelId`、`parentMessageId`、`text`、`messageId` 核对回复的 `tmid`。用 `add-message-reaction` 的 `channelId`、`messageId`、`emoji=:thumbsup:` 核对原消息和回应人。 |
+| 上传一个文件并下载 | 在原频道发布 `rc-review-4812.txt`，正文为 `RC attachment 4812`，无尾部换行。请把同一条消息里的附件下载成 `rc-review-downloaded-4812.txt`，报告实际文件大小、SHA-256 和位置。 | `post-text-attachment` 接收 `channelId`、`name`、`text`；返回实际 `messageId` 和 `attachmentId`。`download-text-attachment` 用这两个 ID 和 `saveName` 保存原始字节到系统下载目录。用系统的 `sha256sum` 对照源文本和下载文件，并从服务端核对上传与消息的关联。 |
+
+分别保留总管收到的原话、自动选择的工具与参数、真实返回值、以及独立读回。总管动作里的另存支持该测试的文本附件，原有界面仍支持用户通过系统对话框另存普通附件。下载动作发现重名时要求换一个文件名。遇到网络中断，先核对写入结果后再重试。
+
+在官方镜像连接会话后，用 `acdev 1.2.3` 对动作另做 CLI 自测。以下样例使用已登录、另一个测试数据集的工作区。
 
 ```bash
-acdev call manager apps.operate - --session vm <<'JSON'
-{"app":"rocketchat","action":"create-public-channel","args":{"name":"dopame-action-demo"},"for":{"id":"dopa","session":"rocket-chat-replay","run":"create-demo"},"call":"rocket-chat-create-demo"}
-JSON
+acdev action rocketchat create-public-channel '{"name":"rc-cli-demo-4919"}' --session vm
+printf '%s' 'RC attachment 4812' | sha256sum
+sha256sum "${XDG_DOWNLOAD_DIR:-$HOME/Downloads}/rc-review-downloaded-4812.txt"
 ```
-
-另两个动作分别为 `send-direct-message`，参数是 `recipient`、`text`、`messageId`，以及 `post-text-attachment`，参数是 `channelId`、`name`、`text`。独立核对时，从普通桌面查看实际业务结果，并以 MongoDB 确认返回的消息、作者及房间对应。加分中的总管自然语言操作需由实际总管完成整张核心清单。
 
 ## 与上游的差异和已知限制
 

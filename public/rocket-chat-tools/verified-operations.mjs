@@ -1,3 +1,5 @@
+import { connectChannelActionViews } from './channel-action-views.mjs';
+
 class ActionFailure extends Error {
   constructor(code, message) {
     super(message);
@@ -13,13 +15,59 @@ function required(value, pattern, field) {
 }
 
 const recordId = /^[a-zA-Z0-9_-]{10,64}$/;
+const usernamePattern = /^[a-zA-Z0-9_.-]{1,80}$/;
+const windowId = /^[0-9]{1,16}$/;
+const textFilename = /^[a-zA-Z0-9_-]{1,75}\.txt$/;
 const stopBeforeWrite = (signal) => {
   if (signal?.aborted) throw new ActionFailure('cancelled', '操作已取消，请求尚未提交。');
 };
 
 const progress = (call, value, text) => call.progress?.(value, text);
 
-export function rocketChatActionHandlers(currentSession) {
+async function digest(bytes) {
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function sendMessage(api, authorId, { roomId, text, messageId, parentId }) {
+  const { message } = await api('chat.sendMessage', {
+    body: { message: { _id: messageId, rid: roomId, msg: text, ...(parentId ? { tmid: parentId } : {}) } },
+    changes: true,
+  });
+  if (message?._id !== messageId || message.rid !== roomId || message.u?._id !== authorId ||
+      message.msg !== text || (parentId && message.tmid !== parentId)) {
+    throw new ActionFailure('result-unknown', '服务端返回的消息与当前发送请求不一致。');
+  }
+  return { messageId, roomId, authorId, text, ...(parentId ? { parentId } : {}) };
+}
+
+async function readTextAttachment(response, limit) {
+  if (!response.ok || !response.body) throw new ActionFailure('download-failed', '无法从 Rocket.Chat 读取该附件。');
+  const chunks = [];
+  const reader = response.body.getReader();
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > limit) throw new ActionFailure('file-too-large', '文件超过文本附件动作的下载限制。');
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+export function rocketChatActionHandlers(currentSession, desktop, fileSystem) {
   async function operate(call, action) {
     const session = currentSession();
     if (!session?.userId || !session?.authToken) {
@@ -73,7 +121,68 @@ export function rocketChatActionHandlers(currentSession) {
     }
   }
 
+  const views = connectChannelActionViews((request) => operate({}, (api, authorId) => {
+    if (request.userId !== authorId) throw new ActionFailure('wrong-session', '发送窗口的登录账号已变化。');
+    return sendMessage(api, authorId, request);
+  }));
+
   return {
+    'initialize-local-admin': async ({ username, name, email, password, organizationName }, call) => {
+      try {
+        if (location.pathname !== '/setup-wizard/1' || currentSession()?.userId) {
+          throw new ActionFailure('setup-not-available', '请在未初始化的首次管理员向导运行此动作。');
+        }
+        const login = window.Meteor ?? window.Package?.meteor?.Meteor;
+        if (typeof login?.loginWithPassword !== 'function') {
+          throw new ActionFailure('setup-not-ready', '首次设置的登录模块尚未就绪。');
+        }
+        const owner = required(username, usernamePattern, '管理员用户名');
+        if (['admin', 'all', 'here'].includes(owner.toLowerCase())) {
+          throw new ActionFailure('invalid-input', '请使用非保留的管理员用户名。');
+        }
+        const address = required(email, /^[^\s@]+@[^\s@]+\.[^\s@]+$/, '管理员邮箱');
+        const fullName = required(name, /^\S[^\r\n]{0,79}$/, '管理员全名');
+        const organization = required(organizationName, /^\S[^\r\n]{0,79}$/, '组织名称');
+        required(password, /^[\s\S]{8,128}$/, '测试密码');
+        stopBeforeWrite(call.signal);
+        progress(call, 0.2, '正在按首次向导规则创建工作区管理员');
+        let registration;
+        try {
+          const response = await fetch('/api/v1/users.register', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ username: owner, name: fullName, email: address, pass: password }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          registration = response.ok && (await response.json()).success === true;
+        } catch {
+          throw new ActionFailure('result-unknown', '注册未返回可核对结果，请从首次向导检查后再重试。');
+        }
+        if (!registration) throw new ActionFailure('registration-rejected', '上游首次注册未通过，请检查用户名、邮箱和密码规则。');
+        await new Promise((resolve, reject) => {
+          login.loginWithPassword(address, password, (error) => error ? reject(error) : resolve());
+        });
+        return operate(call, async (api, adminId) => {
+          const { user } = await api(`users.info?userId=${encodeURIComponent(adminId)}`);
+          if (user?._id !== adminId || user.username !== owner || !user.roles?.includes('admin')) {
+            throw new ActionFailure('not-admin', '该账号没有通过首次工作区管理员角色校验。');
+          }
+          progress(call, 0.65, '已确认管理员，正在保存本地工作区设置');
+          for (const [setting, value] of [['Organization_Email', address], ['Organization_Name', organization], ['Show_Setup_Wizard', 'completed']]) {
+            await api(`settings/${setting}`, { body: { value }, changes: true });
+          }
+          const { value: wizard } = await api('settings/Show_Setup_Wizard');
+          if (wizard !== 'completed') throw new ActionFailure('result-unknown', '初始向导尚未读回完成状态。');
+          progress(call, 1, '本地工作区已设置完成');
+          return { adminId, username: owner, roles: user.roles, organizationName: organization, setup: wizard };
+        });
+      } catch (error) {
+        if (error instanceof ActionFailure) return { error: { code: error.code, message: error.message } };
+        return { error: { code: 'setup-interrupted', message: '管理员注册或登录中断，请打开向导检查工作区状态。' } };
+      }
+    },
+
     'create-public-channel': ({ name }, call) => operate(call, async (api) => {
       const channelName = required(name, /^[a-z0-9][a-z0-9-]{2,59}$/, '公开频道名称');
       progress(call, 0.2, `正在创建公开频道 ${channelName}`);
@@ -83,8 +192,61 @@ export function rocketChatActionHandlers(currentSession) {
       return { channelId: channel._id, name: channel.name };
     }),
 
+    'open-channel-window': ({ channelId }, call) => operate(call, async (api, userId) => {
+      const roomId = required(channelId, recordId, '频道 ID');
+      const { channel } = await api(`channels.info?roomId=${encodeURIComponent(roomId)}`);
+      if (channel?._id !== roomId || !channel.name) throw new ActionFailure('unknown-channel', '未能确认目标公开频道。');
+      stopBeforeWrite(call.signal);
+      const { window: nativeId } = await desktop.openChannel({ type: 'c', name: channel.name });
+      progress(call, 0.5, '窗口已打开，等待登录与实时订阅');
+      const windowId = String(nativeId);
+      const ready = await views.wait({ kind: 'ready', roomId, userId, windowId }, call.signal, 18_000);
+      if (!ready) throw new ActionFailure('window-not-ready', `窗口 ${windowId} 尚未进入频道或实时订阅未就绪。`);
+      progress(call, 1, '频道窗口已登录并开始接收实时消息');
+      return { ...ready, channelName: channel.name, streamReady: true };
+    }),
+
+    'send-channel-message': ({ channelId, fromWindowId, toWindowId, text, messageId }, call) => operate(call, async (_api, userId) => {
+      const roomId = required(channelId, recordId, '频道 ID');
+      const id = required(messageId, recordId, '去重消息 ID');
+      const msg = required(text, /^\S[^\r\n]{0,3999}$/, '频道消息正文');
+      const from = required(fromWindowId, windowId, '发送窗口 ID');
+      const to = required(toWindowId, windowId, '接收窗口 ID');
+      if (from === to) throw new ActionFailure('invalid-input', '请选择两个不同的频道窗口。');
+      const [publisher, peer] = await Promise.all([from, to].map(windowId =>
+        views.wait({ kind: 'ready', windowId, roomId, userId }, call.signal, 2500)));
+      if (!publisher || !peer || publisher.pageId === peer.pageId) {
+        throw new ActionFailure('window-not-ready', '两个窗口必须是已登录并完成实时订阅的同一频道页面。');
+      }
+      stopBeforeWrite(call.signal);
+      progress(call, 0.3, '两个原窗口已就绪，正在按指定窗口发送');
+      const sent = await views.send({ windowId: from, roomId, userId, text: msg, messageId: id }, call.signal);
+      if (!sent) throw new ActionFailure('result-unknown', '发送窗口没有响应，请按消息 ID 核对记录后再试。');
+      if (sent.error) throw new ActionFailure(sent.error.code, sent.error.message);
+      const received = await views.wait({ kind: 'received', windowId: to, roomId, userId, text: msg, messageId: id }, call.signal);
+      if (received?.pageId !== peer.pageId) {
+        throw new ActionFailure('delivery-unverified', `服务器已确认消息 ${id}，接收窗口未在原页面核对到实时事件与显示。`);
+      }
+      progress(call, 1, '对端原页面已收到并显示消息');
+      return { ...sent.output, publisher, received };
+    }),
+
+    'create-workspace-member': ({ username, name, email, password }, call) => operate(call, async (api) => {
+      const memberName = required(username, usernamePattern, '成员用户名');
+      progress(call, 0.2, `正在建立普通成员 ${memberName}`);
+      const { user } = await api('users.create', {
+        body: { username: memberName, name, email, password, roles: ['user'], sendWelcomeEmail: false },
+        changes: true,
+      });
+      if (user?.username !== memberName || !user._id || !user.roles?.includes('user') || user.roles.includes('admin')) {
+        throw new ActionFailure('result-unknown', '服务端未确认该成员为普通用户。');
+      }
+      progress(call, 1, '普通成员已建立');
+      return { userId: user._id, username: memberName, roles: user.roles };
+    }),
+
     'send-direct-message': ({ recipient, text, messageId }, call) => operate(call, async (api, sender) => {
-      const username = required(recipient, /^[a-zA-Z0-9_.-]{1,80}$/, '收件人用户名');
+      const username = required(recipient, usernamePattern, '收件人用户名');
       const msg = required(text, /^\S[\s\S]{0,3999}$/, '私信内容');
       const id = required(messageId, recordId, '去重消息 ID');
       const { user } = await api(`users.info?username=${encodeURIComponent(username)}`);
@@ -94,26 +256,50 @@ export function rocketChatActionHandlers(currentSession) {
       progress(call, 0.35, `正在确认与 ${username} 的会话`);
       const { room } = await api('im.create', { body: { username }, changes: true });
       if (!room?.rid) throw new ActionFailure('unknown-recipient', '未能定位到指定的私信会话。');
-      const { message } = await api('chat.sendMessage', {
-        body: { message: { _id: id, rid: room.rid, msg } },
-        changes: true,
-      });
-      if (message._id !== id || message.rid !== room.rid || message.u?._id !== sender || message.msg !== msg) {
-        throw new ActionFailure('result-unknown', '服务端返回的消息与当前发送请求不一致。');
-      }
+      await sendMessage(api, sender, { roomId: room.rid, messageId: id, text: msg });
       progress(call, 1, '私信已发送');
-      return { messageId: message._id, roomId: room.rid, recipientId: user._id, senderId: sender };
+      return { messageId: id, roomId: room.rid, recipientId: user._id, senderId: sender };
+    }),
+
+    'send-thread-reply': ({ channelId, parentMessageId, text, messageId }, call) => operate(call, async (api, authorId) => {
+      const roomId = required(channelId, recordId, '频道 ID');
+      const parentId = required(parentMessageId, recordId, '讨论串父消息 ID');
+      const id = required(messageId, recordId, '去重消息 ID');
+      const msg = required(text, /^\S[\s\S]{0,3999}$/, '回复内容');
+      const { message: parent } = await api(`chat.getMessage?msgId=${encodeURIComponent(parentId)}`);
+      if (parent?._id !== parentId || parent.rid !== roomId || parent.tmid) {
+        throw new ActionFailure('wrong-parent', '找不到该频道中指定的讨论串父消息。');
+      }
+      const reply = await sendMessage(api, authorId, { roomId, messageId: id, text: msg, parentId });
+      progress(call, 1, '讨论串回复已发送');
+      return reply;
+    }),
+
+    'add-message-reaction': ({ channelId, messageId, emoji }, call) => operate(call, async (api, actorId) => {
+      const roomId = required(channelId, recordId, '频道 ID');
+      const id = required(messageId, recordId, '回应消息 ID');
+      const reaction = required(emoji, /^:[+a-zA-Z0-9_-]{1,50}:$/, '表情短码');
+      const path = `chat.getMessage?msgId=${encodeURIComponent(id)}`;
+      const { message } = await api(path);
+      if (message?._id !== id || message.rid !== roomId) throw new ActionFailure('wrong-message', '指定消息不在该频道。');
+      const { user } = await api(`users.info?userId=${encodeURIComponent(actorId)}`);
+      await api('chat.react', { body: { messageId: id, emoji: reaction, shouldReact: true }, changes: true });
+      const { message: updated } = await api(path);
+      if (!user?.username || !updated?.reactions?.[reaction]?.usernames?.includes(user.username)) {
+        throw new ActionFailure('result-unknown', '服务端尚未确认对指定消息的表情回应。');
+      }
+      progress(call, 1, '已读回指定消息的表情回应');
+      return { messageId: id, roomId, emoji: reaction, actorId, username: user.username };
     }),
 
     'post-text-attachment': ({ channelId, name, text }, call) => operate(call, async (api, sender) => {
       const rid = required(channelId, recordId, '目标频道 ID');
-      const filename = required(name, /^[a-zA-Z0-9_-]{1,75}\.txt$/, '文本文件名');
+      const filename = required(name, textFilename, '文本文件名');
       const content = required(text, /^[\s\S]{1,65536}$/, '文件内容');
       const { channel } = await api(`channels.info?roomId=${encodeURIComponent(rid)}`);
       if (channel?._id !== rid) throw new ActionFailure('unknown-channel', '未能确认目标公开频道。');
       const bytes = new TextEncoder().encode(content);
-      const hash = await crypto.subtle.digest('SHA-256', bytes);
-      const sha256 = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const sha256 = await digest(bytes);
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: 'text/plain' }), filename);
       progress(call, 0.25, `正在上传 ${filename} 到 ${channel.name}`);
@@ -127,6 +313,33 @@ export function rocketChatActionHandlers(currentSession) {
       }
       progress(call, 1, '附件已发布');
       return { messageId: message._id, roomId: rid, attachmentId: file._id, name: filename, byteLength: bytes.length, sha256 };
+    }),
+
+    'download-text-attachment': ({ messageId, attachmentId, saveName }, call) => operate(call, async (api) => {
+      const id = required(messageId, recordId, '附件消息 ID');
+      const fileId = required(attachmentId, recordId, '附件 ID');
+      const name = required(saveName, textFilename, '另存文件名');
+      const { message } = await api(`chat.getMessage?msgId=${encodeURIComponent(id)}`);
+      const file = (message?.files ?? [message?.file]).find(file => file?._id === fileId);
+      if (message?._id !== id || !textFilename.test(file?.name)) {
+        throw new ActionFailure('unknown-attachment', '该消息不含指定的文本附件。');
+      }
+      const fs = await fileSystem();
+      const downloads = (await fs.roots()).find(root =>
+        (root.place === 'downloads' || root.source === 'downloads') && root.mode === 'writable');
+      if (!downloads) throw new ActionFailure('downloads-unavailable', '系统下载目录不可写。');
+      progress(call, 0.3, `正在下载 ${file.name}`);
+      const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
+      const response = await fetch(`/file-upload/${fileId}/${encodeURIComponent(file.name)}`, { credentials: 'same-origin', signal });
+      const bytes = await readTextAttachment(response, 262_144);
+      stopBeforeWrite(call.signal);
+      try {
+        await fs.writeFile(downloads.id, name, bytes, { create: 'new' });
+      } catch {
+        throw new ActionFailure('save-failed', '无法另存附件，请检查下载目录或选一个未使用的文件名。');
+      }
+      progress(call, 1, '附件已写入系统下载目录');
+      return { messageId: id, roomId: message.rid, attachmentId: fileId, saveName: name, byteLength: bytes.length, sha256: await digest(bytes) };
     }),
   };
 }

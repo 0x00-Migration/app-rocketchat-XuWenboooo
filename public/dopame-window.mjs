@@ -20,7 +20,7 @@ window.dopameChannels = {
   pageId: Math.random().toString(36).slice(2),
   async openChannel(channel) {
     if (!channelPath(channel)) throw new Error('Invalid channel target');
-    await open('rocketchat', { kind: 'open-channel', type: channel.type, name: channel.name }, { newWindow: true });
+    return open('rocketchat', { kind: 'open-channel', type: channel.type, name: channel.name }, { newWindow: true });
   },
 };
 window.dispatchEvent(new Event('dopame:channels-ready'));
