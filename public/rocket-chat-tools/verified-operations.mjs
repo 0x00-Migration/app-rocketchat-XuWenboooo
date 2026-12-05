@@ -24,18 +24,28 @@ const stopBeforeWrite = (signal) => {
 
 const progress = (call, value, text) => call.progress?.(value, text);
 
-function workspaceLogin() {
+async function workspaceLogin(signal) {
   const meteor = window.Meteor ?? window.Package?.meteor?.Meteor;
+  stopBeforeWrite(signal);
   if (typeof meteor?.loginWithPassword !== 'function') {
     throw new ActionFailure('login-not-ready', 'Rocket.Chat 的登录模块尚未就绪。');
   }
   if (meteor.status?.().status === 'offline') {
-    throw new ActionFailure('workspace-window-inactive', '请恢复 Rocket.Chat 窗口并退出系统总览，再核对当前登录状态。');
+    const offline = () => new ActionFailure('workspace-window-inactive', 'Rocket.Chat 未能恢复连接。请打开工作区并确认连接后重试。');
+    if (typeof meteor.reconnect !== 'function') throw offline();
+    meteor.reconnect();
+    const deadline = performance.now() + 6000;
+    while (meteor.status().status !== 'connected') {
+      stopBeforeWrite(signal);
+      if (performance.now() >= deadline) throw offline();
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
   }
   return meteor;
 }
 
-async function loginWithPassword(meteor, identifier, password, signal) {
+async function loginWithPassword(identifier, password, signal) {
+  const meteor = await workspaceLogin(signal);
   stopBeforeWrite(signal);
   const timeout = AbortSignal.timeout(25_000);
   const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -171,7 +181,7 @@ export function rocketChatActionHandlers(currentSession, desktopBridge, fileSyst
         const organization = required(organizationName, /^\S[^\r\n]{0,79}$/, '组织名称');
         required(password, /^[\s\S]{8,128}$/, '测试密码');
         if (!currentSession()?.userId) {
-          const meteor = workspaceLogin();
+          await workspaceLogin(call.signal);
           const status = await fetch('/api/v1/setupWizard.parameters', {
             signal: AbortSignal.timeout(6000),
             credentials: 'same-origin',
@@ -198,7 +208,7 @@ export function rocketChatActionHandlers(currentSession, desktopBridge, fileSyst
           }
           if (!registration) throw new ActionFailure('registration-rejected', '首次注册未通过。请核对现有管理员以及用户名、邮箱和密码规则。');
           progress(call, 0.4, '管理员已建立，正在进入工作区');
-          await loginWithPassword(meteor, address, password, call.signal);
+          await loginWithPassword(address, password, call.signal);
         }
         return operate(call, async (api, adminId) => {
           const { user } = await api(`users.info?userId=${encodeURIComponent(adminId)}`);
@@ -227,7 +237,7 @@ export function rocketChatActionHandlers(currentSession, desktopBridge, fileSyst
       try {
         const userName = required(username, usernamePattern, '工作区用户名');
         required(password, /^[\s\S]{1,128}$/, '密码');
-        await loginWithPassword(workspaceLogin(), { username: userName }, password, call.signal);
+        await loginWithPassword({ username: userName }, password, call.signal);
         return operate(call, async (api, userId) => {
           const { user } = await api(`users.info?userId=${encodeURIComponent(userId)}`);
           if (user?._id !== userId || user.username !== userName) {
