@@ -33,8 +33,25 @@ function selector(items) {
   return menu;
 }
 
-function fileInput(accept = '', multiple = false) {
-  return element('input', '', { type: 'file', accept, multiple });
+function fileInput(name, { json = false, multiple = false } = {}) {
+  if (typeof window.showOpenFilePicker !== 'function') {
+    const input = element('input', '', { type: 'file', accept: json ? '.json,application/json' : '', multiple });
+    return { control: label(name, input), get files() { return input.files; } };
+  }
+
+  const selected = feedback();
+  let files = [];
+  const options = { multiple };
+  if (json) options.types = [{ description: 'JSON', accept: { 'application/json': ['.json'] } }];
+  const chooser = operation(`选择${name}`, selected, async (status) => {
+    const handles = await window.showOpenFilePicker(options);
+    const chosen = await Promise.all(handles.map(handle => handle.getFile()));
+    if (chosen.length) files = chosen;
+    status.textContent = files.map(file => file.name).join('、');
+  });
+  const control = element('div');
+  control.append(chooser, selected);
+  return { control, get files() { return files; } };
 }
 
 function appendList(root, lines) {
@@ -122,8 +139,8 @@ async function readJson(input) {
 }
 
 function snapshots(dialog, context) {
-  const earlier = fileInput('.json,application/json');
-  const later = fileInput('.json,application/json');
+  const earlier = fileInput('较早的快照', { json: true });
+  const later = fileInput('较晚的快照', { json: true });
   const output = feedback();
   section(dialog, '频道快照差异', [
     operation('导出最近 100 条消息', output, async (status) => {
@@ -140,7 +157,7 @@ function snapshots(dialog, context) {
       });
       status.textContent = `已保存 ${archive.messages.length} 条带消息 ID 的记录。`;
     }),
-    label('较早的快照', earlier), label('较晚的快照', later),
+    earlier.control, later.control,
     operation('逐条比较', output, async (status) => {
       const diff = compareRoomSnapshots(await readJson(earlier), await readJson(later));
       status.textContent = `修改 ${diff.changed.length} 条，新增 ${diff.added.length} 条，后份未收录 ${diff.missing.length} 条。`;
@@ -191,10 +208,10 @@ async function manifestFileContent(response, name) {
 
 function attachmentComparison(dialog, available) {
   const choices = selector([...available.values()].map(file => ({ value: file.id, text: `${file.name} · ${file.messageId}` })));
-  const input = fileInput();
+  const input = fileInput('需要核验的本地文件');
   const output = feedback();
   section(dialog, '核验这条消息的附件', [
-    label('已显示的普通附件', choices), label('需要核验的本地文件', input),
+    label('已显示的普通附件', choices), input.control,
     operation('逐字节核验', output, async (status) => {
       const source = available.get(choices.value);
       const copy = input.files?.[0];
@@ -268,8 +285,8 @@ async function fileDigest(blob) {
 }
 
 function manifest(dialog, context, available) {
-  const manifestFile = fileInput('.json,application/json');
-  const inputs = fileInput('', true);
+  const manifestFile = fileInput('附件清单 JSON', { json: true });
+  const inputs = fileInput('收到的离线附件，可多选', { multiple: true });
   const output = feedback();
   section(dialog, '离线归档完整性', [
     operation('导出当前显示附件的清单', output, async (status) => {
@@ -293,7 +310,7 @@ function manifest(dialog, context, available) {
       status.textContent = `已保存 ${rows.entries.length} 份附件的清单。离线文件按以下名称核对。`;
       appendList(status, rows.entries.map(row => row.archiveName));
     }),
-    label('附件清单 JSON', manifestFile), label('收到的离线附件，可多选', inputs),
+    manifestFile.control, inputs.control,
     operation('核对完整性', output, async (status) => {
       const records = await readJson(manifestFile);
       const found = [];
