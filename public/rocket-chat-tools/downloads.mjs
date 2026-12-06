@@ -79,7 +79,7 @@ export function pickFromDownloads(maximumBytes) {
     let selection = null;
     const submit = button(copy('选择文件', 'Select file'), async () => {
       if (working) return;
-      const path = input.value.trim();
+      const path = input.value;
       if (!path || /[\\\u0000-\u001f\u007f]/.test(path) ||
           path.split('/').some(part => !part || part === '.' || part === '..')) {
         feedback.textContent = copy('请输入下载文件夹内的文件路径。', 'Enter a file path within Downloads.');
@@ -135,7 +135,7 @@ export function showAttachmentDestinations(url, name, pickNative) {
   let saved = false;
   const save = button(copy('保存到下载文件夹', 'Save to Downloads'), async () => {
     if (controller || saved) return;
-    const leaf = input.value.trim();
+    const leaf = input.value;
     if (!leaf || leaf === '.' || leaf === '..' || /[\\/\u0000-\u001f\u007f]/.test(leaf)) {
       feedback.textContent = copy('请输入文件名。', 'Enter a filename.');
       return;
