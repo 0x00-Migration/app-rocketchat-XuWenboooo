@@ -1,6 +1,13 @@
 import { open } from 'acde:open';
 import { window as appWindow } from 'acde:window';
 
+window.dopameDownloads = {
+  async pickFile(maximumBytes) {
+    const { pickFromDownloads } = await import('/rocket-chat-tools/downloads.mjs');
+    return pickFromDownloads(maximumBytes);
+  },
+};
+
 function channelPath({ type, name }) {
   if ((type !== 'c' && type !== 'p') || typeof name !== 'string' || !name ||
       name === '.' || name === '..' || /[\/\\\u0000-\u001f\u007f]/.test(name)) {
@@ -101,17 +108,21 @@ async function saveAttachment(url, name) {
   }
 }
 
-if (typeof window.showSaveFilePicker === 'function') {
-  document.addEventListener('click', event => {
-    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    const anchor = event.target?.closest?.('a[data-dopame-save-attachment][download]');
-    if (!anchor?.download) return;
-    const download = new URL(anchor.href);
-    if (download.origin !== location.origin || !download.pathname.startsWith('/file-upload/')) return;
-    event.preventDefault();
-    void saveAttachment(download, anchor.download.split(/[\\/]/).at(-1) || 'attachment');
-  }, { capture: true });
-}
+document.addEventListener('click', event => {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const anchor = event.target?.closest?.('a[data-dopame-save-attachment][download]');
+  if (!anchor?.download) return;
+  const download = new URL(anchor.href);
+  if (download.origin !== location.origin || !download.pathname.startsWith('/file-upload/')) return;
+  const name = anchor.download.split(/[\\/]/).at(-1) || 'attachment';
+  event.preventDefault();
+  void import('/rocket-chat-tools/downloads.mjs').then(({ showAttachmentDestinations }) => {
+    showAttachmentDestinations(download, name, saveAttachment);
+  }).catch(() => {
+    announceAttachment((document.documentElement.lang || navigator.language).startsWith('zh')
+      ? '下载界面无法打开。请检查文件权限。' : 'Could not open the download dialog. Check file permissions.');
+  });
+}, { capture: true });
 
 import('/rocket-chat-tools/panel.mjs').catch((error) => console.warn('Rocket.Chat channel tools:', error.message));
 import('/rocket-chat-tools/register.mjs').catch((error) => console.warn('Rocket.Chat actions:', error.message));

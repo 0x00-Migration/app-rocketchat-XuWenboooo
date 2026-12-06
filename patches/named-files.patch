@@ -1,0 +1,75 @@
+--- a/apps/meteor/client/views/room/composer/messageBox/MessageBoxActionsToolbar/MessageBoxActionsToolbar.tsx
++++ b/apps/meteor/client/views/room/composer/messageBox/MessageBoxActionsToolbar/MessageBoxActionsToolbar.tsx
+@@ -9,6 +9,7 @@
+ 
+ import { useAudioMessageAction } from './hooks/useAudioMessageAction';
+ import { useCreateDiscussionAction } from './hooks/useCreateDiscussionAction';
++import { useDownloadsUploadAction } from './hooks/useDownloadsUploadAction';
+ import { useFileUploadAction } from './hooks/useFileUploadAction';
+ import { useShareLocationAction } from './hooks/useShareLocationAction';
+ import { useTimestampAction } from './hooks/useTimestampAction';
+@@ -59,6 +60,7 @@
+ 	const audioMessageAction = useAudioMessageAction(disableBasicActions || isMicrophoneDenied, isMicrophoneDenied);
+ 	const videoMessageAction = useVideoMessageAction(disableBasicActions);
+ 	const fileUploadAction = useFileUploadAction(disableBasicActions);
++	const downloadsUploadAction = useDownloadsUploadAction(disableBasicActions);
+ 	const webdavActions = useWebdavActions(disableBasicActions);
+ 	const createDiscussionAction = useCreateDiscussionAction(disableBasicActions, room);
+ 	const shareLocationAction = useShareLocationAction(disableBasicActions, room, tmid);
+@@ -70,7 +72,7 @@
+ 	const allActions = {
+ 		...(!isHidden(hiddenActions, audioMessageAction) && { audioMessageAction }),
+ 		...(!isHidden(hiddenActions, videoMessageAction) && { videoMessageAction }),
+-		...(!isHidden(hiddenActions, fileUploadAction) && { fileUploadAction }),
++		...(!isHidden(hiddenActions, fileUploadAction) && { fileUploadAction, downloadsUploadAction }),
+ 		...(!isHidden(hiddenActions, createDiscussionAction) && { createDiscussionAction }),
+ 		...(!isHidden(hiddenActions, shareLocationAction) && { shareLocationAction }),
+ 		...(timestampAction && !isHidden(hiddenActions, timestampAction) && { timestampAction }),
+@@ -90,9 +92,10 @@
+ 
+ 	if (variant === 'small') {
+ 		featured.push(allActions.audioMessageAction, allActions.fileUploadAction);
++		createNew.push(allActions.downloadsUploadAction);
+ 		createNew.push(allActions.videoMessageAction);
+ 	} else {
+-		featured.push(allActions.audioMessageAction, allActions.videoMessageAction, allActions.fileUploadAction);
++		featured.push(allActions.audioMessageAction, allActions.videoMessageAction, allActions.fileUploadAction, allActions.downloadsUploadAction);
+ 	}
+ 
+ 	if (allActions.webdavActions) {
+--- a/apps/meteor/client/views/room/composer/messageBox/MessageBoxActionsToolbar/hooks/useVideoMessageAction.ts
++++ b/apps/meteor/client/views/room/composer/messageBox/MessageBoxActionsToolbar/hooks/useVideoMessageAction.ts
+@@ -1,6 +1,6 @@
+ import { useStableCallback } from '@rocket.chat/fuselage-hooks';
+ import type { GenericMenuItemProps } from '@rocket.chat/ui-client';
+-import { useSetting } from '@rocket.chat/ui-contexts';
++import { useSetting, useToastMessageDispatch } from '@rocket.chat/ui-contexts';
+ import { useEffect, useMemo } from 'react';
+ 
+ import { VideoRecorder } from '../../../../../../lib/videoRecorder';
+@@ -24,8 +24,7 @@
+ 				isFileUploadEnabled &&
+ 				isVideoRecorderEnabled &&
+ 				!fileUploadMediaTypeBlackList?.match(/video\/webm|video\/\*/i) &&
+-				(!fileUploadMediaTypeWhiteList || fileUploadMediaTypeWhiteList.match(/video\/webm|video\/\*/i)) &&
+-				Boolean(VideoRecorder.getSupportedMimeTypes()),
++				(!fileUploadMediaTypeWhiteList || fileUploadMediaTypeWhiteList.match(/video\/webm|video\/\*/i)),
+ 			),
+ 		[fileUploadMediaTypeBlackList, fileUploadMediaTypeWhiteList, isFileUploadEnabled, isPermissionDenied, isVideoRecorderEnabled],
+ 	);
+@@ -33,8 +32,15 @@
+ 	const getMediaActionTitle = useMediaActionTitle('video', isPermissionDenied, isFileUploadEnabled, isVideoRecorderEnabled, isAllowed);
+ 
+ 	const chat = useChat();
++	const showToast = useToastMessageDispatch();
+ 
+ 	const handleOpenVideoMessage = () => {
++		// WebKit may load its GStreamer registry on the first codec check.
++		if (!VideoRecorder.getSupportedMimeTypes()) {
++			const chinese = (document.documentElement.lang || navigator.language).startsWith('zh');
++			showToast({ type: 'error', message: chinese ? '当前设备不支持录制视频。' : 'This device cannot record video messages.' });
++			return;
++		}
+ 		if (!chat?.composer?.recordingVideo.get()) {
+ 			chat?.composer?.setRecordingVideo(true);
+ 		}

@@ -19,13 +19,13 @@ bash build-package.sh /path/to/build/runtime/bundle /path/to/node-v24.22.1-linux
 
 `build-community.sh` 也接受带有已核验 `ROCKETCHAT_SOURCE_SHA256` 的固定提交源码归档。脚本应用上游 FOSS 入口，将 `ee` 与 `apps/meteor/ee` 移出发布树，修正公开入口对这些目录的引用，并把 Dopame 开窗入口加入原页面。需要企业模块的 API 会返回功能不可用。构建脚本核对产物中的包名和文件链接。`build-package.sh` 校验 Node 官方 SHA-256，将 Meteor bundle、Node 和运行所需的 Linux 动态库装入包，并核对解包后的 Node 版本。上游 Rocket.Chat Technologies Corp. 的版权与 MIT 条款保留在 `licenses/`，Node 和依赖的条款随各自组件分发。[Linux 动态库来源](licenses/node-linux-runtime.md)
 
-用来宾的普通桌面账号安装。在同一目录准备 `rocketchat-8.9.1-dopame.1.tar.gz` 和 `SHA256SUMS.txt`，运行以下命令。
+用来宾的普通桌面账号安装。在同一目录准备 `rocketchat-8.9.1-dopame.2.tar.gz` 和 `SHA256SUMS.txt`，运行以下命令。
 
 ```bash
 sha256sum -c SHA256SUMS.txt &&
   packages="${XDG_DATA_HOME:-$HOME/.local/share}/acde/packages" &&
   mkdir -p "$packages" &&
-  tar -xzf rocketchat-8.9.1-dopame.1.tar.gz -C "$packages"
+  tar -xzf rocketchat-8.9.1-dopame.2.tar.gz -C "$packages"
 ```
 
 准备好下节的 MongoDB 后登录桌面。若安装时桌面已经打开，退出该桌面账号并重新登录。打开「应用」，搜索并启动 Rocket.Chat。空工作区会进入首次设置流程。依次填写管理员和组织信息，然后在「工作区连接方式」选择「完成本地设置」。需要连接 Rocket.Chat Cloud 时，可以在同一页选择云服务入口。
@@ -103,7 +103,11 @@ acdev eval 'rocketchat#1' - < scripts/observe-channel.js
 
 切换账号后，如果登录页显示 `You’re offline`，点击页面上的 `Connect`，等提示收起后再登录。
 
-点击频道编辑框的附件图标，从系统选择器选取文件，等待预览显示后发送。点已发消息的下载图标，在系统保存面板选定文件位置。上传前和另存后，分别用应用外 `sha256sum` 核对文件摘要，并记录消息 ID。验收时先以管理员配置的上传大小限制触发受控失败，再恢复限制，从编辑框移除失败的条目，重新选取同一文件。如果页面仍提示旧的限额，关闭所有 Rocket.Chat 窗口，从桌面重开并回到原频道重试。保存管理员设置时，若界面要求验证身份，请输入当前管理员密码。
+在频道编辑框打开 **Upload from Downloads**（从下载文件夹上传）。填写「下载」中的文件相对路径，点击 **Select file**（选择文件），等待编辑框中的附件出现，再发送这条消息。窗口较窄时，该入口可能位于编辑框的更多菜单。可通过系统「文件」提前把待上传文件放入「下载」。若系统提示授权，请在系统界面允许 Rocket.Chat 访问「下载」。
+
+点刚发送的消息上的下载图标。在频道附件下载面板的 **Save filename**（另存文件名）输入一个新名字，点击 **Save to Downloads**（保存到下载文件夹），等页面显示保存成功。用系统「文件」打开同名文件，上传前和保存后在应用外分别核对大小和 SHA-256，并记录这条消息及附件的 ID。也可以从编辑框打开原系统文件选择器。下载面板的 **Choose another location**（选择其他保存位置）会打开系统另存窗口。
+
+验收时先以管理员配置的上传大小限制触发受控失败，再恢复限制，从编辑框移除失败的条目，重新选取同一文件。如果页面仍提示旧的限额，关闭所有 Rocket.Chat 窗口，从桌面重开并回到原频道重试。保存管理员设置时，若界面要求验证身份，请输入当前管理员密码。
 
 12 月 3 日官方镜像的桌面有时未激活文件门户。若点击附件按钮没有弹窗，在已登录的普通用户桌面终端运行 `systemctl --user is-active graphical-session.target xdg-desktop-portal.service`。如果图形会话目标未激活，运行以下命令，再点附件按钮。单元定义放在当前用户的运行时目录，系统重启后会清除。
 

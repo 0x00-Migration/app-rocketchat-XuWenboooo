@@ -57,14 +57,14 @@ rm -rf -- "$stage/meteor" "$stage/node"
 
 cd -- "$output"
 tar --sort=name --mtime='UTC 2026-12-03' --owner=0 --group=0 --numeric-owner -cf - rocketchat | \
-  gzip -n > rocketchat-8.9.1-dopame.1.tar.gz
-sha256sum rocketchat-8.9.1-dopame.1.tar.gz > SHA256SUMS.txt
+  gzip -n > rocketchat-8.9.1-dopame.2.tar.gz
+sha256sum rocketchat-8.9.1-dopame.2.tar.gz > SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 
 
 install_check="$output/install-check"
 mkdir -- "$install_check"
-tar -xzf "$output/rocketchat-8.9.1-dopame.1.tar.gz" -C "$install_check"
+tar -xzf "$output/rocketchat-8.9.1-dopame.2.tar.gz" -C "$install_check"
 installed="$install_check/rocketchat"
 test -s "$installed/backend/meteor/main.js"
 test -x "$installed/backend/node/bin/node"

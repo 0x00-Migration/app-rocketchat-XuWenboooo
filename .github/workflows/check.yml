@@ -39,7 +39,7 @@ jobs:
         with:
           name: package-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/rocketchat-release/delivery/rocketchat-8.9.1-dopame.1.tar.gz
+            ${{ runner.temp }}/rocketchat-release/delivery/rocketchat-8.9.1-dopame.2.tar.gz
             ${{ runner.temp }}/rocketchat-release/delivery/SHA256SUMS.txt
             ${{ runner.temp }}/rocketchat-release/delivery/README.md
             ${{ runner.temp }}/rocketchat-release/delivery/package-build.log

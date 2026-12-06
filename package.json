@@ -1,6 +1,6 @@
 {
   "name": "rocketchat",
-  "version": "8.9.1-dopame.1",
+  "version": "8.9.1-dopame.2",
   "private": true,
   "type": "module",
   "scripts": {

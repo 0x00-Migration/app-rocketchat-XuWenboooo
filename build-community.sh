@@ -117,11 +117,18 @@ if [[ -f "$output/apps/meteor/startRocketChatFOSS.ts" ]]; then
 fi
 
 for source_patch in "$project/patches/foss-main.patch" "$project/patches/foss-services.patch" \
-  "$project/patches/foss-version.patch" "$project/patches/channel-header.patch"; do
+  "$project/patches/foss-version.patch" "$project/patches/channel-header.patch" "$project/patches/named-files.patch"; do
   apply_source_patch "$source_patch"
 done
 node "$project/scripts/apply-foss-boundaries.mjs" "$output/apps/meteor"
 cp -- "$project/patches/DopameOpenChannelButton.tsx" "$output/apps/meteor/client/views/room/Header/"
+cp -- "$project/patches/useDownloadsUploadAction.ts" \
+  "$output/apps/meteor/client/views/room/composer/messageBox/MessageBoxActionsToolbar/hooks/"
+downloads_digest=$(cat "$project/patches/named-files.patch" "$project/patches/useDownloadsUploadAction.ts" | sha256sum | cut -d' ' -f1)
+if [[ ! -f .rocketchat-downloads-ui || $(<.rocketchat-downloads-ui) != "$downloads_digest" ]]; then
+  preserve_runtime
+  printf '%s\n' "$downloads_digest" > .rocketchat-downloads-ui
+fi
 client_license_digest=$(sha256sum "$project/patches/foss-client-license-limits.ts" | cut -d' ' -f1)
 if [[ ! -f .rocketchat-client-license || $(<.rocketchat-client-license) != "$client_license_digest" ]]; then
   preserve_runtime
