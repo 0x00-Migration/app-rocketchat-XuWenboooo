@@ -37,27 +37,34 @@ function selector(items) {
 function fileInput(name, { json = false, multiple = false } = {}) {
   const selected = feedback();
   const status = feedback();
-  const menu = selector([]);
-  menu.multiple = multiple;
+  const menu = multiple ? element('div') : selector([]);
+  if (multiple) {
+    menu.setAttribute('role', 'group');
+    menu.setAttribute('aria-label', '下载文件夹中的' + name);
+  }
   const picker = element('div');
   picker.hidden = true;
   let files = [];
   const showFiles = () => { selected.textContent = files.map(file => file.name).join('、'); };
   const pick = operation('使用所选' + name, status, async () => {
-    const names = [...menu.selectedOptions].map(option => option.value).filter(Boolean);
+    const names = multiple
+      ? [...menu.querySelectorAll('input:checked')].map(input => input.value)
+      : [menu.value].filter(Boolean);
     if (!names.length) throw new Error('请先选择文件。');
     files = await Promise.all(names.map(openDownloadFile));
     showFiles();
     picker.hidden = true;
   });
-  picker.append(label('下载文件夹中的' + name, menu), pick);
+  picker.append(multiple ? menu : label('下载文件夹中的' + name, menu), pick);
 
   const list = operation('从下载文件夹选择' + name, status, async () => {
     picker.hidden = true;
     const names = await listDownloadFiles(json);
     if (!names.length) throw new Error('下载文件夹中没有符合要求的文件。');
-    const options = names.map(value => element('option', value, { value }));
-    if (!multiple) options.unshift(element('option', '请选择', { value: '' }));
+    const options = multiple
+      ? names.map(value => label(value, element('input', '', { type: 'checkbox', value })))
+      : [element('option', '请选择', { value: '' }),
+        ...names.map(value => element('option', value, { value }))];
     menu.replaceChildren(...options);
     picker.hidden = false;
   });
