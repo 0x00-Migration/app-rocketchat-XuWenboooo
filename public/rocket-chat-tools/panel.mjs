@@ -2,6 +2,7 @@ import { compareRoomSnapshots } from './compare-room-snapshots.mjs';
 import { compareAttachmentStreams } from './compare-attachment-streams.mjs';
 import { checkArchiveAttachments } from './check-archive-attachments.mjs';
 import { readHandoverItems, saveHandoverItem } from './thread-handover.mjs';
+import { listDownloadFiles, openDownloadFile, saveDownloadJson } from './downloads.mjs';
 
 const maxManifestFile = 16 * 1024 * 1024;
 const recordId = /^[A-Za-z0-9_-]{10,64}$/;
@@ -34,23 +35,54 @@ function selector(items) {
 }
 
 function fileInput(name, { json = false, multiple = false } = {}) {
-  if (typeof window.showOpenFilePicker !== 'function') {
+  const selected = feedback();
+  const status = feedback();
+  const menu = selector([]);
+  menu.multiple = multiple;
+  const picker = element('div');
+  picker.hidden = true;
+  let files = [];
+  const showFiles = () => { selected.textContent = files.map(file => file.name).join('、'); };
+  const pick = operation('使用所选' + name, status, async () => {
+    const names = [...menu.selectedOptions].map(option => option.value).filter(Boolean);
+    if (!names.length) throw new Error('请先选择文件。');
+    files = await Promise.all(names.map(openDownloadFile));
+    showFiles();
+    picker.hidden = true;
+  });
+  picker.append(label('下载文件夹中的' + name, menu), pick);
+
+  const list = operation('从下载文件夹选择' + name, status, async () => {
+    picker.hidden = true;
+    const names = await listDownloadFiles(json);
+    if (!names.length) throw new Error('下载文件夹中没有符合要求的文件。');
+    const options = names.map(value => element('option', value, { value }));
+    if (!multiple) options.unshift(element('option', '请选择', { value: '' }));
+    menu.replaceChildren(...options);
+    picker.hidden = false;
+  });
+
+  let native;
+  if (typeof window.showOpenFilePicker === 'function') {
+    native = operation('选择' + name, status, async () => {
+      const options = { multiple };
+      if (json) options.types = [{ description: 'JSON', accept: { 'application/json': ['.json'] } }];
+      const handles = await window.showOpenFilePicker(options);
+      const chosen = await Promise.all(handles.map(handle => handle.getFile()));
+      if (chosen.length) files = chosen;
+      showFiles();
+    });
+  } else {
     const input = element('input', '', { type: 'file', accept: json ? '.json,application/json' : '', multiple });
-    return { control: label(name, input), get files() { return input.files; } };
+    input.addEventListener('change', () => {
+      if (input.files.length) files = [...input.files];
+      showFiles();
+    });
+    native = label(name, input);
   }
 
-  const selected = feedback();
-  let files = [];
-  const options = { multiple };
-  if (json) options.types = [{ description: 'JSON', accept: { 'application/json': ['.json'] } }];
-  const chooser = operation(`选择${name}`, selected, async (status) => {
-    const handles = await window.showOpenFilePicker(options);
-    const chosen = await Promise.all(handles.map(handle => handle.getFile()));
-    if (chosen.length) files = chosen;
-    status.textContent = files.map(file => file.name).join('、');
-  });
   const control = element('div');
-  control.append(chooser, selected);
+  control.append(list, picker, native, selected, status);
   return { control, get files() { return files; } };
 }
 
@@ -117,8 +149,13 @@ async function channelMessages(context) {
   return result.messages.filter(message => message.rid === context.roomId);
 }
 
-async function saveJson(suggestedName, produce) {
-  if (!window.showSaveFilePicker) throw new Error('当前系统没有提供另存面板。');
+async function saveJson(suggestedName, produce, native) {
+  if (!native) {
+    const data = await produce();
+    const timestamp = new Date().toISOString().replaceAll(':', '-');
+    const name = suggestedName.replace(/\.json$/, '-' + timestamp + '.json');
+    return { data, name: await saveDownloadJson(name, data) };
+  }
   const handle = await window.showSaveFilePicker({ suggestedName });
   const data = await produce();
   const writable = await handle.createWritable();
@@ -129,7 +166,15 @@ async function saveJson(suggestedName, produce) {
     await writable.abort().catch(() => {});
     throw error;
   }
-  return data;
+  return { data, name: handle.name };
+}
+
+function exportButtons(text, output, handler) {
+  const controls = [operation(text + '到下载文件夹', output, status => handler(status, false))];
+  if (typeof window.showSaveFilePicker === 'function') {
+    controls.push(operation(text + '到其他位置', output, status => handler(status, true)));
+  }
+  return controls;
 }
 
 async function readJson(input) {
@@ -143,8 +188,8 @@ function snapshots(dialog, context) {
   const later = fileInput('较晚的快照', { json: true });
   const output = feedback();
   section(dialog, '频道快照差异', [
-    operation('导出最近 100 条消息', output, async (status) => {
-      const archive = await saveJson(`rocket-chat-${context.name}-snapshot.json`, async () => {
+    ...exportButtons('导出最近 100 条消息', output, async (status, native) => {
+      const {data: archive, name} = await saveJson(`rocket-chat-${context.name}-snapshot.json`, async () => {
         const entries = await channelMessages(context);
         return {
           format: 'rocket-chat-dopame-room-snapshot', version: 1,
@@ -154,8 +199,8 @@ function snapshots(dialog, context) {
             attachments: (row.files ?? (row.file ? [row.file] : [])).map(file => ({ id: file._id, name: file.name })),
           })),
         };
-      });
-      status.textContent = `已保存 ${archive.messages.length} 条带消息 ID 的记录。`;
+      }, native);
+      status.textContent = `已保存 ${archive.messages.length} 条带消息 ID 的记录到 ${name}。`;
     }),
     earlier.control, later.control,
     operation('逐条比较', output, async (status) => {
@@ -289,9 +334,9 @@ function manifest(dialog, context, available) {
   const inputs = fileInput('收到的离线附件，可多选', { multiple: true });
   const output = feedback();
   section(dialog, '离线归档完整性', [
-    operation('导出当前显示附件的清单', output, async (status) => {
+    ...exportButtons('导出当前显示附件的清单', output, async (status, native) => {
       if (!available.size) throw new Error('当前频道页面未显示普通附件。');
-      const rows = await saveJson(`rocket-chat-${context.name}-attachments.json`, async () => {
+      const {data: rows, name} = await saveJson(`rocket-chat-${context.name}-attachments.json`, async () => {
         const entries = [];
         const names = [...available.values()].map(file => file.name);
         for (const source of available.values()) {
@@ -306,8 +351,8 @@ function manifest(dialog, context, available) {
           entries.push({ messageId: source.messageId, fileId: source.id, archiveName, size: downloaded.size, sha256: await fileDigest(downloaded) });
         }
         return { format: 'rocket-chat-dopame-attachment-manifest', version: 1, roomId: context.roomId, entries };
-      });
-      status.textContent = `已保存 ${rows.entries.length} 份附件的清单。离线文件按以下名称核对。`;
+      }, native);
+      status.textContent = `已保存 ${rows.entries.length} 份附件的清单到 ${name}。离线文件按以下名称核对。`;
       appendList(status, rows.entries.map(row => row.archiveName));
     }),
     manifestFile.control, inputs.control,
