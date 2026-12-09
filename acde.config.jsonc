@@ -5,6 +5,7 @@
   "label": "Rocket.Chat",
   "entry": "/",
   "icon": "dopame-chat",
+  "heapMb": 1024,
   "size": [1040, 720],
   "multiple": true,
   "requests": ["open-channel"],
