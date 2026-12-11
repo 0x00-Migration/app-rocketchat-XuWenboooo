@@ -138,11 +138,15 @@ function contextFor(control) {
   return { userId, roomId, name, threadId: recordId.test(threadId ?? '') ? threadId : undefined };
 }
 
-async function api(context, resource, query) {
+function sessionHeaders(context) {
   const token = localStorage.getItem('Meteor.loginToken');
   if (!token || window.dopameAuthenticatedUser !== context.userId) throw new Error('请重新登录当前桌面会话。');
+  return { 'x-user-id': context.userId, 'x-auth-token': token };
+}
+
+async function api(context, resource, query) {
   const response = await fetch(`/api/v1/${resource}?${new URLSearchParams(query)}`, {
-    credentials: 'same-origin', headers: { 'x-user-id': context.userId, 'x-auth-token': token },
+    credentials: 'same-origin', headers: sessionHeaders(context),
     signal: AbortSignal.timeout(15_000),
   });
   const result = await response.json().catch(() => null);
@@ -387,33 +391,47 @@ function display(anchor) {
   attachmentComparison(dialog, files);
   handover(dialog, context);
   manifest(dialog, context, files);
-  mongoSettings(dialog);
+  void mongoSettings(dialog, context);
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
 }
 
-function mongoSettings(dialog) {
-  const address = element('input', '', { type: 'password', autocomplete: 'off', maxLength: 8192 });
-  const status = feedback();
-  section(dialog, 'MongoDB 连接设置', [
-    label('MongoDB 连接地址', address),
-    operation('检查并保存连接地址', status, async () => {
-      const mongoUrl = address.value.trim();
-      if (!mongoUrl) throw new Error('请输入 MongoDB 连接地址。');
-      const session = await fetch('/__dopame/mongo-settings-token', { cache: 'no-store' });
-      if (!session.ok) throw new Error('未能打开连接设置，请重试。');
-      const { token } = await session.json();
-      const response = await fetch('/__dopame/mongo-connection', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-RocketChat-Setup': token },
-        body: JSON.stringify({ mongoUrl }),
-      });
-      status.textContent = (await response.json()).message;
-      if (response.ok) address.value = '';
-    }),
-    status,
-  ]);
+async function mongoSettings(dialog, context) {
+  try {
+    const authorization = await fetch('/__dopame/mongo-settings-token', {
+      cache: 'no-store', headers: sessionHeaders(context),
+    });
+    const access = await authorization.json();
+    if (!dialog.isConnected || window.dopameAuthenticatedUser !== context.userId) return;
+    const status = feedback();
+    if (!authorization.ok) {
+      status.textContent = access.message;
+      dialog.append(status);
+      return;
+    }
+    const address = element('input', '', { type: 'password', autocomplete: 'off', maxLength: 8192 });
+    section(dialog, 'MongoDB 连接设置', [
+      label('MongoDB 连接地址', address),
+      operation('检查并保存连接地址', status, async () => {
+        const mongoUrl = address.value.trim();
+        if (!mongoUrl) throw new Error('请输入 MongoDB 连接地址。');
+        const response = await fetch('/__dopame/mongo-connection', {
+          method: 'POST',
+          headers: { ...sessionHeaders(context), 'Content-Type': 'application/json', 'X-RocketChat-Setup': access.token },
+          body: JSON.stringify({ mongoUrl }),
+        });
+        status.textContent = (await response.json()).message;
+        if (response.ok) address.value = '';
+      }),
+      status,
+    ]);
+  } catch {
+    if (!dialog.isConnected) return;
+    const status = feedback();
+    status.textContent = '暂时无法核对 MongoDB 设置权限，请重新打开频道工具。';
+    dialog.append(status);
+  }
 }
 
 function attach() {

@@ -38,7 +38,11 @@ let connectionVersion = 0;
 let endpointType = null;
 let mongoProfileLock;
 let sharedStorage = false;
+let mongoSetupDirectory;
+let initialMongoSetup = false;
 const setupToken = randomBytes(32).toString('hex');
+const mongoAdminRequired = '只有当前工作区管理员可以更改 MongoDB 连接地址。';
+const mongoRecoveryRequired = '无法验证工作区管理员。请恢复当前 MongoDB 服务，再登录修改连接地址。';
 const connections = new Set();
 const profile = join(data, 'connection.json');
 const storage = process.env.ACDE_STORAGE ||
@@ -115,7 +119,10 @@ async function check() {
       }
       return;
     }
-    status.textContent = state.message;
+    setup.hidden = !state.canConfigure;
+    status.textContent = state.state === 'database-unavailable' && !state.canConfigure
+      ? '无法连接已配置的 MongoDB。请恢复现有 MongoDB 服务后重试。'
+      : state.message;
     connectionKind.textContent = state.endpointType === 'unix' ? 'Unix socket' : state.endpointType === 'tcp' ? 'TCP' : '';
     const canShowElapsed = state.startedAt && ['starting', 'meteor-slow'].includes(state.state);
     elapsed.textContent = canShowElapsed
@@ -137,9 +144,15 @@ setup.addEventListener('submit', async event => {
   const button = setup.querySelector('[type="submit"]');
   button.disabled = true;
   try {
+    const authorization = await fetch('/__dopame/mongo-settings-token', { cache: 'no-store' });
+    const access = await authorization.json();
+    if (!authorization.ok) {
+      setupResult.textContent = access.message;
+      return;
+    }
     const response = await fetch('/__dopame/mongo-connection', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-RocketChat-Setup': setup.dataset.token },
+      headers: { 'Content-Type': 'application/json', 'X-RocketChat-Setup': access.token },
       body: JSON.stringify({ mongoUrl: address.value.trim() }),
     });
     setupResult.textContent = (await response.json()).message;
@@ -201,6 +214,72 @@ function sendJson(outgoing, status, value) {
   outgoing.end(JSON.stringify(value));
 }
 
+async function pathExists(path) {
+  try {
+    await access(path, constants.F_OK);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function markMongoWorkspace() {
+  initialMongoSetup = false;
+  await writeFile(join(mongoSetupDirectory, 'mongo-workspace-established'), '', { flag: 'wx', mode: 0o600 })
+    .catch(error => { if (error.code !== 'EEXIST') throw error; });
+}
+
+async function mongoSettingsAccess(incoming) {
+  const active = upstream;
+  if (!active) {
+    return initialMongoSetup && !await pathExists(join(mongoSetupDirectory, 'mongo-workspace-established'))
+      ? { mode: 'setup' }
+      : { status: 503, message: mongoRecoveryRequired };
+  }
+  const userId = incoming.headers['x-user-id'];
+  const authToken = incoming.headers['x-auth-token'];
+  if (typeof userId !== 'string' || !userId || userId.length > 128 ||
+      typeof authToken !== 'string' || !authToken || authToken.length > 1024) {
+    return { status: 403, message: mongoAdminRequired };
+  }
+  // Ask the active Rocket.Chat instance to validate its own token and current role.
+  const admin = await new Promise(resolve => {
+    const check = request({
+      socketPath: active.socketPath, path: '/api/v1/me',
+      headers: { 'x-user-id': userId, 'x-auth-token': authToken },
+      signal: AbortSignal.timeout(4000),
+    }, response => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        resolve(false);
+        return;
+      }
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        body += chunk;
+        if (body.length > 131072) check.destroy();
+      });
+      response.on('error', () => resolve(false));
+      response.on('end', () => {
+        try {
+          const me = JSON.parse(body);
+          resolve(me.success === true && me._id === userId && me.active === true &&
+            Array.isArray(me.roles) && me.roles.includes('admin'));
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+    check.on('error', () => resolve(false));
+    check.end();
+  });
+  return admin && upstream?.socketPath === active.socketPath
+    ? { mode: 'admin' }
+    : { status: 403, message: mongoAdminRequired };
+}
+
 function setProfileLock(mode, nonBlocking = false) {
   return new Promise((resolve, reject) => {
     const args = [mode, ...(nonBlocking ? ['-n'] : []), '3'];
@@ -219,6 +298,7 @@ async function holdMongoProfile() {
       .then(() => access(installedData, constants.W_OK)).then(() => true, () => false);
   }
   const directory = sharedStorage ? installedData : data;
+  mongoSetupDirectory = directory;
   mongoProfileLock = await open(join(directory, 'mongo-settings.lock'), 'a', 0o600);
   // Every open backend holds the shared lock. Only the next backend after all of them exit can apply a saved switch.
   if (await setProfileLock('-x', true)) {
@@ -229,6 +309,12 @@ async function holdMongoProfile() {
     }
   }
   await setProfileLock('-s');
+  const established = await pathExists(join(directory, 'mongo-workspace-established'));
+  const pending = await pathExists(join(directory, 'mongo-initial-setup'));
+  const existing = !pending && (await Promise.all([
+    ...new Set([profile, installedProfile].filter(Boolean)), join(directory, 'runtime', 'meteor.lock'),
+  ].map(pathExists))).some(Boolean);
+  initialMongoSetup = !established && !existing;
 }
 
 async function saveMongoConnection(incoming, outgoing) {
@@ -236,13 +322,19 @@ async function saveMongoConnection(incoming, outgoing) {
     sendJson(outgoing, 403, { message: '请从 Rocket.Chat 的连接设置提交该地址。' });
     return;
   }
-  if (stopping || updatingConnection) {
-    sendJson(outgoing, 409, { message: '正在保存其他连接设置，请重试。' });
-    return;
-  }
-  updatingConnection = true;
+  let ownsUpdate = false;
   let temporary;
   try {
+    const authorization = await mongoSettingsAccess(incoming);
+    if (!authorization.mode) {
+      sendJson(outgoing, authorization.status, { message: authorization.message });
+      return;
+    }
+    if (stopping || updatingConnection) {
+      sendJson(outgoing, 409, { message: '正在保存其他连接设置，请重试。' });
+      return;
+    }
+    updatingConnection = ownsUpdate = true;
     let body = '';
     incoming.setEncoding('utf8');
     for await (const part of incoming) {
@@ -262,19 +354,27 @@ async function saveMongoConnection(incoming, outgoing) {
       return;
     }
     const state = await checkMongo(configuration);
-    if (state !== 'ready' && meteorStartedAt !== null) {
+    const currentAccess = await mongoSettingsAccess(incoming);
+    if (currentAccess.mode !== authorization.mode) {
+      sendJson(outgoing, currentAccess.status ?? 403, { message: currentAccess.message ?? mongoAdminRequired });
+      return;
+    }
+    if (state !== 'ready' && currentAccess.mode === 'admin') {
       sendJson(outgoing, 422, { message: messages[state] });
       return;
     }
     const activeProfile = await access(profile, constants.F_OK).then(() => true, () => false);
     const target = !activeProfile && sharedStorage ? installedProfile : profile;
-    const destination = meteorStartedAt === null ? target : target + '.next';
+    const destination = currentAccess.mode === 'setup' ? target : target + '.next';
+    if (currentAccess.mode === 'setup') {
+      await writeFile(join(mongoSetupDirectory, 'mongo-initial-setup'), '', { mode: 0o600 });
+    }
     temporary = join(dirname(target), '.mongo-connection-' + randomBytes(12).toString('hex'));
     await writeFile(temporary, JSON.stringify({ mongoUrl: configuration.url.href }) + '\n', { flag: 'wx', mode: 0o600 });
     await rename(temporary, destination);
     temporary = undefined;
     connectionVersion += 1;
-    if (meteorStartedAt === null) {
+    if (currentAccess.mode === 'setup') {
       if (state !== 'ready') phase = state;
       sendJson(outgoing, 200, { message: state === 'ready' ? '已保存连接地址，正在打开工作区。' : messages[state] });
     } else {
@@ -283,7 +383,7 @@ async function saveMongoConnection(incoming, outgoing) {
   } catch {
     sendJson(outgoing, 500, { message: '未能保存连接地址，请检查应用数据目录。' });
   } finally {
-    updatingConnection = false;
+    if (ownsUpdate) updatingConnection = false;
     if (temporary) await unlink(temporary).catch(() => {});
   }
 }
@@ -360,6 +460,7 @@ async function boot() {
     }
     endpointType = configuration ? mongoEndpointType(configuration.url) : null;
     if (result === 'ready') {
+      await markMongoWorkspace();
       phase = 'starting';
       if (sharedStorage) {
         const directory = join(installedData, 'runtime');
@@ -466,7 +567,7 @@ function connectionPage(outgoing) {
   outgoing.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Rocket.Chat 连接设置</title>' +
     '<main><h1>Rocket.Chat</h1><p id="boot-status" role="status">' + messages[phase] + '</p>' +
     '<p id="connection-kind"></p><p id="boot-elapsed"></p><button id="boot-retry" type="button">重新检查</button>' +
-    '<form id="mongo-setup" data-token="' + setupToken + '">' +
+    '<form id="mongo-setup" hidden>' +
     '<p><label>MongoDB 连接地址 <input id="mongo-address" type="password" autocomplete="off" required maxlength="8192"></label></p>' +
     '<button type="button" data-mongo-default="mongodb://%2Ftmp%2Fmongodb-27017.sock/rocketchat?replicaSet=rs0&amp;directConnection=true">本机 Unix socket</button> ' +
     '<button type="button" data-mongo-default="' + defaultMongoUrl + '">本机 TCP</button> ' +
@@ -483,11 +584,16 @@ const proxy = createServer((incoming, outgoing) => {
   if (incoming.method === 'GET' && incoming.url === '/__dopame/ready') {
     sendJson(outgoing, upstream ? 200 : 503, {
       state: upstream ? 'ready' : phase, message: messages[phase], startedAt: meteorStartedAt, endpointType,
+      canConfigure: initialMongoSetup && meteorStartedAt === null,
     });
     return;
   }
   if (incoming.method === 'GET' && incoming.url === '/__dopame/mongo-settings-token') {
-    sendJson(outgoing, 200, { token: setupToken });
+    void mongoSettingsAccess(incoming)
+      .then(access => access.mode
+        ? sendJson(outgoing, 200, { token: setupToken })
+        : sendJson(outgoing, access.status, { message: access.message }))
+      .catch(() => sendJson(outgoing, 503, { message: mongoRecoveryRequired }));
     return;
   }
   if (incoming.method === 'POST' && incoming.url === '/__dopame/mongo-connection') {
