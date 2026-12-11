@@ -6,7 +6,9 @@ work=$(realpath -m "${1:?Build work directory on a Linux filesystem}")
 inputs="$work/inputs"
 tools="$work/tools"
 [[ $(id -u) != 0 && $(uname -m) == x86_64 ]]
-[[ $(acdev --version | head -n1) == 1.2.3-ces.7 && $(bun --version) == 1.4.5 ]]
+source "$project/scripts/require-acdev.sh"
+require_acdev
+[[ $(bun --version) == 1.4.5 ]]
 mkdir -p -- "$inputs" "$work/temp"
 
 retrieve() {

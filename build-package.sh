@@ -8,7 +8,8 @@ output=$(realpath -m "${3:?Path to a new package output directory}")
 node_hash=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
 node_prefix=node-v24.22.1-linux-x64
 
-[[ $(acdev --version | head -n1) == 1.2.3-ces.7 ]]
+source "$project/scripts/require-acdev.sh"
+require_acdev
 [[ -f "$bundle/main.js" && -d "$bundle/programs/server/npm/node_modules" ]]
 [[ ! -e "$output" && -d $(dirname -- "$output") ]]
 printf '%s  %s\n' "$node_hash" "$node_archive" | sha256sum -c --strict

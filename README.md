@@ -1,10 +1,19 @@
 # Rocket.Chat for Dopame OS
 
-迁移基线为 Rocket.Chat 8.9.1 LTS 的 FOSS 源码、Meteor 3.5.2 和 Node 24.22.1。采用上游的 Web 聊天界面及 Meteor 服务。本分支使用赛方指定的 `acdev 1.2.3-ces.7`，文件入口在 Dopame OS x86_64 官方镜像 `20261205T104051Z-reexported` 上验证。[上游版本](https://github.com/RocketChat/Rocket.Chat/releases/tag/8.9.1) · [固定源码](https://github.com/RocketChat/Rocket.Chat/tree/5db7b163cbe266ee580e7c5fbd2c4aaacf79e292)
+迁移基线为 Rocket.Chat 8.9.1 LTS 的 FOSS 源码、Meteor 3.5.2 和 Node 24.22.1。采用上游的 Web 聊天界面及 Meteor 服务。本分支使用赛方发布的 `acdev 1.2.3-ces.11` 构建，评测目标为 Dopame OS x86_64 官方镜像 `20261209-1`。[上游版本](https://github.com/RocketChat/Rocket.Chat/releases/tag/8.9.1) · [固定源码](https://github.com/RocketChat/Rocket.Chat/tree/5db7b163cbe266ee580e7c5fbd2c4aaacf79e292)
 
 ## 从源码构建与安装
 
-在 Ubuntu 24.04 x86_64 上以普通用户构建。将 `acdev 1.2.3-ces.7` 和 Bun 1.4.5 放入 `PATH`，准备 Python 3.12、GNU tar、curl、dpkg-deb、make 和 C/C++ 编译器。以下命令与 CI 使用同一构建入口，下载并校验固定源码、Node、Meteor 及所需的 Meteor 包。安装包和校验文件位于工作目录的 `delivery/`。[赛方发布说明和 acdev 安装命令](https://github.com/0x00-Migration/app-rocketchat-XuWenboooo/pull/1)
+在 Ubuntu 24.04 x86_64 上以普通用户构建。准备 Bun 1.4.5、Python 3.12、GNU tar、curl、dpkg-deb、make 和 C/C++ 编译器。以下命令与 CI 使用相同的赛方 CES.11 安装脚本及其 SHA-256。安装脚本按赛方发布的 `SHA256SUMS` 校验 acdev 和运行时。
+
+```bash
+curl -fsSL https://dl.0x00.community/ces/acdev/ces-11/install.sh -o acdev-ces11-install.sh &&
+  printf '%s  %s\n' 7fc074dfe0a7217fa18560f90331238323f16b55b3b5601b7f379bbee58b22cc acdev-ces11-install.sh | sha256sum -c --strict &&
+  sh acdev-ces11-install.sh --version 1.2.3-ces.11 --no-modify-path
+export PATH="$HOME/.acdev/bin:$PATH"
+```
+
+在 Linux 文件系统上选择一个空工作目录。从本仓库运行以下命令。脚本下载和校验固定上游源码、Node、Meteor 及所需的 Meteor 包，使用上游锁文件构建。安装包和校验文件位于工作目录的 `delivery/`。
 
 ```bash
 bash build-release.sh /path/to/work

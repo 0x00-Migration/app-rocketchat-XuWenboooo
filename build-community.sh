@@ -10,7 +10,8 @@ commit=5db7b163cbe266ee580e7c5fbd2c4aaacf79e292
 [[ $(id -u) -ne 0 ]] || { echo 'Use an ordinary Linux build user.' >&2; exit 2; }
 [[ $(uname -m) == x86_64 ]]
 [[ $(node --version) == v24.22.1 ]]
-[[ $(acdev --version | head -n1) == 1.2.3-ces.7 ]]
+source "$project/scripts/require-acdev.sh"
+require_acdev
 if [[ ! -e "$output" ]]; then
   mkdir -m 700 -- "$output"
 fi

@@ -264,6 +264,17 @@
                     "type": "string"
                   },
                   "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
+                },
+                "localPorts": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1024,
+                    "maximum": 65535
+                  },
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "description": "loopback ports on the user's machine the backend may reach, such as its own database's; not 3128, 3129, 5252, the backend's own port or the ephemeral range 32768-60999 (acdev check says why)"
                 }
               },
               "additionalProperties": false
@@ -584,6 +595,17 @@
                           "type": "string"
                         },
                         "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
+                      },
+                      "localPorts": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1024,
+                          "maximum": 65535
+                        },
+                        "maxItems": 8,
+                        "uniqueItems": true,
+                        "description": "loopback ports on the user's machine the backend may reach, such as its own database's; not 3128, 3129, 5252, the backend's own port or the ephemeral range 32768-60999 (acdev check says why)"
                       }
                     },
                     "additionalProperties": false

@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ACDEV_VERSION: 1.2.3-ces.7
+  ACDEV_VERSION: 1.2.3-ces.11
+  ACDEV_DIST: https://dl.0x00.community/ces/acdev
 
 jobs:
   check:
@@ -28,9 +29,18 @@ jobs:
           bun-version: 1.4.5
       - name: Install acdev
         run: |
-          curl -fsSL https://dl.0x00.community/ces/acdev/ces-7/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
+          installer="$RUNNER_TEMP/acdev-ces11-install.sh"
+          curl -fsSL --retry 3 --connect-timeout 15 "$ACDEV_DIST/ces-11/install.sh" -o "$installer"
+          printf '%s  %s\n' 7fc074dfe0a7217fa18560f90331238323f16b55b3b5601b7f379bbee58b22cc "$installer" | sha256sum -c --strict
+          sh "$installer" --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
-      - run: acdev --version
+          diff -qr .acde-sdk "$HOME/.acdev/versions/$ACDEV_VERSION/lib/acde-api"
+          cmp acde.config.schema.json "$HOME/.acdev/versions/$ACDEV_VERSION/lib/acdev/templates/config.schema.json"
+      - name: Verify acdev version
+        run: |
+          source scripts/require-acdev.sh
+          require_acdev
+          acdev --version
       - name: Check and build the complete installation archive
         run: bash build-release.sh "$RUNNER_TEMP/rocketchat-release"
       - name: Include the tested installation instructions
