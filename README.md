@@ -31,49 +31,29 @@ bash build-package.sh /path/to/build/runtime/bundle /path/to/node-v24.22.1-linux
 用来宾的普通桌面账号安装。在同一目录准备 `rocketchat-8.9.1-dopame.2.tar.gz` 和 `SHA256SUMS.txt`，运行以下命令。
 
 ```bash
+release="${XDG_DATA_HOME:-$HOME/.local/share}/rocketchat-release/8.9.1-dopame.2"
 sha256sum -c SHA256SUMS.txt &&
-  packages="${XDG_DATA_HOME:-$HOME/.local/share}/acde/packages" &&
-  mkdir -p "$packages" &&
-  tar -xzf rocketchat-8.9.1-dopame.2.tar.gz -C "$packages"
+  mkdir -p "$release" &&
+  tar -xzf rocketchat-8.9.1-dopame.2.tar.gz -C "$release" &&
+  acdev install "$release/rocketchat"
 ```
 
-准备好下节的 MongoDB 后登录桌面。若安装时桌面已经打开，退出该桌面账号并重新登录。打开「应用」，搜索并启动 Rocket.Chat。空工作区会进入首次设置流程。依次填写管理员和组织信息，然后在「工作区连接方式」选择「完成本地设置」。需要连接 Rocket.Chat Cloud 时，可以在同一页选择云服务入口。
+在当前桌面的「应用」搜索并打开 Rocket.Chat。`acdev install` 会注册成品包目录，应用使用期间请保留该目录。空工作区会进入首次设置流程。依次填写管理员和组织信息，然后在「工作区连接方式」选择「完成本地设置」。需要连接 Rocket.Chat Cloud 时，可以在同一页选择云服务入口。
 
 ## MongoDB 现场安装
 
-使用现场提供的 MongoDB 8.0 单节点副本集。新建副本集需要现场提供的 `mongod` 和 `mongosh`。在 12 月 3 日官方镜像中，应用与现场 MongoDB 的回环网络隔离。在应用实际挂载的私有目录提供 MongoDB Unix socket。以下命令在同一个普通桌面账号下执行。现场已部署 MongoDB 时，沿用原数据目录和副本集名称，停止原服务后用相同参数重启，并增加 `--unixSocketPrefix` 及 `--filePermissions 0700`。
+Rocket.Chat 使用现场提供的 MongoDB 8.0 单节点副本集。已有 MongoDB 时，由现场管理员提供应用可达的连接地址。Rocket.Chat 会优先使用原有有效配置。没有配置时依次检查可达的 `/tmp/mongodb-27017.sock`、平台为同一桌面账号挂载的应用数据目录内的 `mongodb-27017.sock`，以及 `127.0.0.1:27017`。默认数据库为 `rocketchat`，默认副本集为 `rs0`。
 
 ```bash
-storage="$HOME/.local/share/acde/storage/app-rocketchat"
-database="$HOME/.local/share/rocketchat-mongodb"
-mkdir -p "$storage" "$database"
-mongod --bind_ip 127.0.0.1 --port 27017 --replSet rs0 \
-  --dbpath "$database" --unixSocketPrefix "$storage" --filePermissions 0700 \
-  --logpath "$database/mongod.log" --fork
+mongosh 'mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0&directConnection=true' --eval \
+  'const status=db.hello(); printjson({replicaSet:status.setName,primary:status.isWritablePrimary})'
 ```
 
-由现场使用 MongoDB Shell 对新数据目录初始化一次，然后等待检查返回 `true`。已有 `rs0` 时直接检查。
+上面的只读命令核对本机地址返回的副本集名和 PRIMARY。全新 MongoDB 的建库和副本集初始化由现场管理员按 MongoDB 文档完成。若官方来宾的应用沙箱无法访问现场服务的标准 socket 或本机 TCP，由现场管理员提供在该平台允许范围内可达的 MongoDB 端点。[MongoDB 副本集部署说明](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set/)
 
-```bash
-mongosh --host 127.0.0.1 --port 27017 --eval \
-  'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
-mongosh --host 127.0.0.1 --port 27017 --eval 'db.hello().isWritablePrimary'
-```
+需要指定地址时，在启动页找到「MongoDB 连接地址」。可选「本机 Unix socket」或「本机 TCP」，也可输入现场管理员提供的单节点副本集连接地址，点击「保存并连接」。例如本地 TCP 地址为 `mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0`。指定 Unix socket 地址时，对绝对路径进行 URL 编码，并使用 `directConnection=true`。连接地址保存在当前桌面用户的应用数据中，已有 `connection.json` 仍可读取。通过已连接工作区里的「频道工具 → MongoDB 连接设置」可检查并保存新的可达地址，正常关闭全部 Rocket.Chat 窗口后重开应用新地址。
 
-将连接地址写入应用私有目录下的 `connection.json`。`directConnection=true` 让 MongoDB 驱动通过同一个 socket 访问单节点副本集。改变数据库名、连接地址或副本集名时，先退出全部 Rocket.Chat 窗口，再修改 `mongoUrl`，保持文件权限为 `0600`，然后重开应用。
-
-```bash
-socket="$storage/mongodb-27017.sock"
-encoded=${socket//\//%2F}
-umask 077
-printf '{"mongoUrl":"mongodb://%s/rocketchat?replicaSet=rs0&directConnection=true"}\n' \
-  "$encoded" > "$storage/connection.json"
-chmod 600 "$storage/connection.json"
-```
-
-开发环境中如果应用可以直接访问 MongoDB，默认连接为 `mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0`。后端日志及验收记录仅保留状态和退出码，省略 MongoDB 凭据。[MongoDB 副本集部署说明](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set/)
-
-应用预检查 PRIMARY 和消息集合的变更流。MongoDB 服务离线、副本集待初始化、凭据或权限错误时，在启动页面查看对应状态。空库首次启动需要生成工作区配置和索引，可能持续数分钟。保留启动窗口，页面会更新等待时间并在服务就绪后自动进入管理员向导。也可以点击「重新检查」。
+应用只读检查目标副本集名称、PRIMARY 和消息集合的变更流。MongoDB 服务离线、副本集待初始化、凭据或权限错误时，启动页会显示原因并自动重试。保留当前启动窗口即可等候服务就绪，也可点击「重新检查」。启动页显示实际连接类型和进度。状态和诊断省略连接凭据。空库首次启动需要生成 Rocket.Chat 工作区配置和索引，可能持续数分钟，就绪后会自动进入管理员向导。
 
 ## 双窗口实时消息
 

@@ -1,7 +1,8 @@
 import { createServer, request } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +17,8 @@ await mkdir(data, { recursive: true, mode: 0o700 });
 
 const messages = {
   checking: '正在检查 MongoDB 连接。',
-  'invalid-config': 'MongoDB 地址无效。请在应用数据目录的 connection.json 中填写数据库与副本集名称。',
-  'database-unavailable': '无法连接 MongoDB。请启动 MongoDB 服务，并核对 connection.json 中的地址。',
+  'invalid-config': 'MongoDB 地址无效。请核对连接地址里的数据库名和副本集名称。',
+  'database-unavailable': '无法连接 MongoDB。请启动 MongoDB 服务，或在下方检查连接地址。',
   'replica-unready': 'MongoDB 已响应，所配置的单节点副本集尚未就绪。请确认已初始化并选出 PRIMARY。',
   'database-permission': 'MongoDB 拒绝访问。请核对连接凭据以及此数据库的读写权限。',
   'change-stream-unavailable': '无法打开 MongoDB 变更流。请核对副本集状态和应用账号权限。',
@@ -32,9 +33,18 @@ let meteorStartedAt = null;
 let meteor = null;
 let upstream = null;
 let stopping = false;
+let updatingConnection = false;
+let connectionVersion = 0;
+let endpointType = null;
+let mongoProfileLock;
+let sharedStorage = false;
+const setupToken = randomBytes(32).toString('hex');
 const connections = new Set();
 const profile = join(data, 'connection.json');
-const installedData = process.env.HOME && join(process.env.HOME, '.local/share/acde/storage/app-rocketchat');
+const storage = process.env.ACDE_STORAGE ||
+  (process.env.XDG_DATA_HOME && join(process.env.XDG_DATA_HOME, 'acde/storage')) ||
+  (process.env.HOME && join(process.env.HOME, '.local/share/acde/storage'));
+const installedData = storage && join(storage, 'app-rocketchat');
 const installedProfile = installedData && join(installedData, 'connection.json');
 const nodePath = join(here, 'node/bin/node');
 const nodeLibraries = join(here, 'node/lib');
@@ -45,6 +55,12 @@ const panel = document.querySelector('main');
 const status = document.getElementById('boot-status');
 const elapsed = document.getElementById('boot-elapsed');
 const retry = document.getElementById('boot-retry');
+const setup = document.getElementById('mongo-setup');
+const setupResult = document.getElementById('mongo-result');
+const address = document.getElementById('mongo-address');
+const connectionKind = document.getElementById('connection-kind');
+const back = document.getElementById('mongo-back');
+let settings = location.pathname === '/__dopame/mongo-settings';
 let timer;
 
 async function showWorkspace() {
@@ -91,7 +107,7 @@ async function check() {
   try {
     const response = await fetch('/__dopame/ready', { cache: 'no-store' });
     const state = await response.json();
-    if (state.state === 'ready') {
+    if (state.state === 'ready' && !settings) {
       try {
         await showWorkspace();
       } catch {
@@ -102,6 +118,7 @@ async function check() {
       return;
     }
     status.textContent = state.message;
+    connectionKind.textContent = state.endpointType === 'unix' ? 'Unix socket' : state.endpointType === 'tcp' ? 'TCP' : '';
     const canShowElapsed = state.startedAt && ['starting', 'meteor-slow'].includes(state.state);
     elapsed.textContent = canShowElapsed
       ? '已等待 ' + Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000)) + ' 秒。'
@@ -114,11 +131,169 @@ async function check() {
 }
 
 retry.addEventListener('click', check);
+for (const button of setup.querySelectorAll('[data-mongo-default]')) {
+  button.addEventListener('click', () => { address.value = button.dataset.mongoDefault; });
+}
+back?.addEventListener('click', () => {
+  settings = false;
+  history.replaceState(null, '', '/');
+  void check();
+});
+setup.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = setup.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const response = await fetch('/__dopame/mongo-connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RocketChat-Setup': setup.dataset.token },
+      body: JSON.stringify({ mongoUrl: address.value.trim() }),
+    });
+    setupResult.textContent = (await response.json()).message;
+    if (response.ok) {
+      address.value = '';
+      void check();
+    }
+  } catch {
+    setupResult.textContent = '未能保存连接地址，请重试。';
+  } finally {
+    button.disabled = false;
+  }
+});
 check();
 `;
 
 const lockBusy = 75;
 const cleanStaleSocket = 'if [ -S "$UNIX_SOCKET_PATH" ] && [ ! -L "$UNIX_SOCKET_PATH" ]; then rm -- "$UNIX_SOCKET_PATH" || exit; fi; exec "$@"';
+
+async function defaultMongoEndpoints() {
+  const sockets = new Set(['/tmp/mongodb-27017.sock',
+    ...[installedData, data].filter(Boolean).map(directory => join(directory, 'mongodb-27017.sock'))]);
+  const urls = [];
+  for (const socket of sockets) {
+    if (await stat(socket).then(file => file.isSocket(), () => false)) {
+      urls.push('mongodb://' + encodeURIComponent(socket) + '/rocketchat?replicaSet=rs0&directConnection=true');
+    }
+  }
+  return [...urls, defaultMongoUrl];
+}
+
+function mongoEndpointType(url) {
+  return decodeURIComponent(url.hostname).startsWith('/') ? 'unix' : 'tcp';
+}
+
+async function findMongoConnection() {
+  let outcome = { state: 'database-unavailable', configuration: null };
+  for (const path of new Set([profile, installedProfile].filter(Boolean))) {
+    let configuration;
+    try {
+      configuration = parseMongoUrl(JSON.parse(await readFile(path, 'utf8')).mongoUrl);
+    } catch (error) {
+      if (error.code !== 'ENOENT') outcome = { state: 'invalid-config', configuration: null };
+      continue;
+    }
+    return { state: await checkMongo(configuration), configuration };
+  }
+  for (const value of await defaultMongoEndpoints()) {
+    const configuration = parseMongoUrl(value);
+    const state = await checkMongo(configuration);
+    if (state === 'ready') return { state, configuration };
+    if (outcome.state === 'database-unavailable') outcome = { state, configuration };
+  }
+  return outcome;
+}
+
+function sendJson(outgoing, status, value) {
+  outgoing.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  outgoing.end(JSON.stringify(value));
+}
+
+function setProfileLock(mode, nonBlocking = false) {
+  return new Promise((resolve, reject) => {
+    const args = [mode, ...(nonBlocking ? ['-n'] : []), '3'];
+    const child = spawn('flock', args, { stdio: ['ignore', 'ignore', 'ignore', mongoProfileLock.fd] });
+    child.once('error', reject);
+    child.once('close', code => {
+      if (code === 0 || (nonBlocking && code === 1)) resolve(code === 0);
+      else reject(new Error('Could not lock the Rocket.Chat connection profile.'));
+    });
+  });
+}
+
+async function holdMongoProfile() {
+  if (installedData) {
+    sharedStorage = await mkdir(installedData, { recursive: true, mode: 0o700 })
+      .then(() => access(installedData, constants.W_OK)).then(() => true, () => false);
+  }
+  const directory = sharedStorage ? installedData : data;
+  mongoProfileLock = await open(join(directory, 'mongo-settings.lock'), 'a', 0o600);
+  // Every open backend holds the shared lock. Only the next backend after all of them exit can apply a saved switch.
+  if (await setProfileLock('-x', true)) {
+    for (const path of new Set([profile, installedProfile].filter(Boolean))) {
+      await rename(path + '.next', path).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+  }
+  await setProfileLock('-s');
+}
+
+async function saveMongoConnection(incoming, outgoing) {
+  if (incoming.headers['x-rocketchat-setup'] !== setupToken || incoming.headers['content-type'] !== 'application/json') {
+    sendJson(outgoing, 403, { message: '请从 Rocket.Chat 的连接设置提交该地址。' });
+    return;
+  }
+  if (stopping || updatingConnection) {
+    sendJson(outgoing, 409, { message: '正在保存其他连接设置，请重试。' });
+    return;
+  }
+  updatingConnection = true;
+  let temporary;
+  try {
+    let body = '';
+    incoming.setEncoding('utf8');
+    for await (const part of incoming) {
+      body += part;
+      if (body.length > 8192) {
+        sendJson(outgoing, 400, { message: messages['invalid-config'] });
+        return;
+      }
+    }
+    let configuration;
+    try {
+      const { mongoUrl } = JSON.parse(body);
+      if (typeof mongoUrl !== 'string') throw new TypeError('Expected an address');
+      configuration = parseMongoUrl(mongoUrl);
+    } catch {
+      sendJson(outgoing, 400, { message: messages['invalid-config'] });
+      return;
+    }
+    const state = await checkMongo(configuration);
+    if (state !== 'ready' && meteorStartedAt !== null) {
+      sendJson(outgoing, 422, { message: messages[state] });
+      return;
+    }
+    const activeProfile = await access(profile, constants.F_OK).then(() => true, () => false);
+    const target = !activeProfile && sharedStorage ? installedProfile : profile;
+    const destination = meteorStartedAt === null ? target : target + '.next';
+    temporary = join(dirname(target), '.mongo-connection-' + randomBytes(12).toString('hex'));
+    await writeFile(temporary, JSON.stringify({ mongoUrl: configuration.url.href }) + '\n', { flag: 'wx', mode: 0o600 });
+    await rename(temporary, destination);
+    temporary = undefined;
+    connectionVersion += 1;
+    if (meteorStartedAt === null) {
+      if (state !== 'ready') phase = state;
+      sendJson(outgoing, 200, { message: state === 'ready' ? '已保存连接地址，正在打开工作区。' : messages[state] });
+    } else {
+      sendJson(outgoing, 200, { message: '已核对并保存连接地址。关闭全部 Rocket.Chat 窗口后重开生效。' });
+    }
+  } catch {
+    sendJson(outgoing, 500, { message: '未能保存连接地址，请检查应用数据目录。' });
+  } finally {
+    updatingConnection = false;
+    if (temporary) await unlink(temporary).catch(() => {});
+  }
+}
 
 function startMeteor(mongoUrl, socketPath, socketDirectory, loader, lockPath) {
   // Leave space for the desktop webviews inside Dopame's per-app memory limit.
@@ -181,25 +356,19 @@ async function boot() {
     phase = 'bundle-unavailable';
     return;
   }
+  await holdMongoProfile();
   while (!stopping) {
-    let configuration;
-    let result;
-    try {
-      const readProfile = path => readFile(path, 'utf-8').then(JSON.parse, error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      const values = await readProfile(profile) ?? (installedProfile && await readProfile(installedProfile));
-      configuration = parseMongoUrl(values ? values.mongoUrl : defaultMongoUrl);
-      result = await checkMongo(configuration);
-    } catch {
-      result = 'invalid-config';
-    }
+    const revision = connectionVersion;
+    const { state: result, configuration } = await findMongoConnection();
     if (stopping) return;
+    if (updatingConnection || revision !== connectionVersion) {
+      await sleep(200);
+      continue;
+    }
+    endpointType = configuration ? mongoEndpointType(configuration.url) : null;
     if (result === 'ready') {
       phase = 'starting';
-      const shared = installedData && await access(installedData, constants.W_OK).then(() => true, () => false);
-      if (shared) {
+      if (sharedStorage) {
         const directory = join(installedData, 'runtime');
         const socketPath = join(directory, 'meteor.sock');
         if (Buffer.byteLength(socketPath) < 108) {
@@ -299,6 +468,20 @@ async function waitForMeteor(socketPath) {
   }
 }
 
+function connectionPage(outgoing, settings) {
+  outgoing.writeHead(settings ? 200 : 503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+  outgoing.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Rocket.Chat 连接设置</title>' +
+    '<main><h1>Rocket.Chat</h1><p id="boot-status" role="status">' + messages[phase] + '</p>' +
+    '<p id="connection-kind"></p><p id="boot-elapsed"></p><button id="boot-retry" type="button">重新检查</button>' +
+    '<form id="mongo-setup" data-token="' + setupToken + '">' +
+    '<p><label>MongoDB 连接地址 <input id="mongo-address" type="password" autocomplete="off" required maxlength="8192"></label></p>' +
+    '<button type="button" data-mongo-default="mongodb://%2Ftmp%2Fmongodb-27017.sock/rocketchat?replicaSet=rs0&amp;directConnection=true">本机 Unix socket</button> ' +
+    '<button type="button" data-mongo-default="' + defaultMongoUrl + '">本机 TCP</button> ' +
+    '<button type="submit">保存并连接</button><p id="mongo-result" role="status"></p></form>' +
+    (settings ? '<button id="mongo-back" type="button">返回工作区</button>' : '') +
+    '</main><script src="/__dopame/status.js" defer></script></html>');
+}
+
 const proxy = createServer((incoming, outgoing) => {
   if (incoming.method === 'GET' && incoming.url === '/__dopame/status.js') {
     outgoing.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
@@ -306,17 +489,21 @@ const proxy = createServer((incoming, outgoing) => {
     return;
   }
   if (incoming.method === 'GET' && incoming.url === '/__dopame/ready') {
-    outgoing.writeHead(upstream ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    outgoing.end(JSON.stringify({ state: upstream ? 'ready' : phase, message: messages[phase], startedAt: meteorStartedAt }));
+    sendJson(outgoing, upstream ? 200 : 503, {
+      state: upstream ? 'ready' : phase, message: messages[phase], startedAt: meteorStartedAt, endpointType,
+    });
+    return;
+  }
+  if (incoming.method === 'GET' && incoming.url === '/__dopame/mongo-settings') {
+    connectionPage(outgoing, true);
+    return;
+  }
+  if (incoming.method === 'POST' && incoming.url === '/__dopame/mongo-connection') {
+    void saveMongoConnection(incoming, outgoing);
     return;
   }
   if (!upstream) {
-    outgoing.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    outgoing.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Rocket.Chat 服务状态</title>` +
-      `<main><h1>Rocket.Chat</h1><p id="boot-status" role="status">${messages[phase]}</p>` +
-      '<p id="boot-elapsed"></p><button id="boot-retry" type="button">重新检查</button></main>' +
-      '<script src="/__dopame/status.js" defer></script>' +
-      '<script src="/rocket-chat-tools/register.mjs" type="module"></script></html>');
+    connectionPage(outgoing, false);
     return;
   }
   const remote = request({ ...upstream, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {

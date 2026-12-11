@@ -3,11 +3,18 @@ import { MongoClient } from 'mongodb';
 export const defaultMongoUrl = 'mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0';
 
 export function parseMongoUrl(value) {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error('Expected a MongoDB connection address.');
+  }
   const url = new URL(value);
   const replicaSet = url.searchParams.get('replicaSet');
+  const host = decodeURIComponent(url.hostname);
   if (url.protocol !== 'mongodb:' || !url.hostname || url.hostname.includes(',') ||
       !replicaSet || !/^\/[a-zA-Z0-9_-]+$/.test(url.pathname) || url.hash) {
     throw new Error('Expected a MongoDB single-node replica set URI and database name.');
+  }
+  if (host.includes('/') && (!host.startsWith('/') || !host.endsWith('.sock') || /[\u0000-\u001f\u007f]/.test(host))) {
+    throw new Error('Expected an absolute MongoDB Unix socket path.');
   }
   return { url, replicaSet };
 }

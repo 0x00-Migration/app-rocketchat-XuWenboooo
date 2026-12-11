@@ -383,6 +383,7 @@ function display(anchor) {
   dialog.setAttribute('aria-label', '频道工具');
   dialog.style.cssText = 'color: CanvasText; background: Canvas; border: 1px solid GrayText; border-radius: 8px; width: min(620px, 88vw); padding: 16px; overflow: auto';
   dialog.append(button('关闭', () => dialog.close()), element('h2', '频道工具'));
+  dialog.append(button('MongoDB 连接设置', () => location.assign('/__dopame/mongo-settings')));
   snapshots(dialog, context);
   attachmentComparison(dialog, files);
   handover(dialog, context);
