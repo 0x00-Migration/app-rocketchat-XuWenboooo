@@ -134,7 +134,7 @@ function contextFor(control) {
   const roomId = control.dataset.dopameChannelId;
   const name = location.pathname.split('/')[2];
   const threadId = location.pathname.split('/thread/')[1];
-  if (!userId || !recordId.test(roomId) || !name) throw new Error('请先登录并打开一个频道。');
+  if (!userId || !name || (roomId !== 'GENERAL' && !recordId.test(roomId))) throw new Error('请先登录并打开一个频道。');
   return { userId, roomId, name, threadId: recordId.test(threadId ?? '') ? threadId : undefined };
 }
 
