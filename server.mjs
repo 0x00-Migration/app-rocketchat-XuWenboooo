@@ -59,8 +59,6 @@ const setup = document.getElementById('mongo-setup');
 const setupResult = document.getElementById('mongo-result');
 const address = document.getElementById('mongo-address');
 const connectionKind = document.getElementById('connection-kind');
-const back = document.getElementById('mongo-back');
-let settings = location.pathname === '/__dopame/mongo-settings';
 let timer;
 
 async function showWorkspace() {
@@ -107,7 +105,7 @@ async function check() {
   try {
     const response = await fetch('/__dopame/ready', { cache: 'no-store' });
     const state = await response.json();
-    if (state.state === 'ready' && !settings) {
+    if (state.state === 'ready') {
       try {
         await showWorkspace();
       } catch {
@@ -134,11 +132,6 @@ retry.addEventListener('click', check);
 for (const button of setup.querySelectorAll('[data-mongo-default]')) {
   button.addEventListener('click', () => { address.value = button.dataset.mongoDefault; });
 }
-back?.addEventListener('click', () => {
-  settings = false;
-  history.replaceState(null, '', '/');
-  void check();
-});
 setup.addEventListener('submit', async event => {
   event.preventDefault();
   const button = setup.querySelector('[type="submit"]');
@@ -468,8 +461,8 @@ async function waitForMeteor(socketPath) {
   }
 }
 
-function connectionPage(outgoing, settings) {
-  outgoing.writeHead(settings ? 200 : 503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+function connectionPage(outgoing) {
+  outgoing.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   outgoing.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Rocket.Chat 连接设置</title>' +
     '<main><h1>Rocket.Chat</h1><p id="boot-status" role="status">' + messages[phase] + '</p>' +
     '<p id="connection-kind"></p><p id="boot-elapsed"></p><button id="boot-retry" type="button">重新检查</button>' +
@@ -478,7 +471,6 @@ function connectionPage(outgoing, settings) {
     '<button type="button" data-mongo-default="mongodb://%2Ftmp%2Fmongodb-27017.sock/rocketchat?replicaSet=rs0&amp;directConnection=true">本机 Unix socket</button> ' +
     '<button type="button" data-mongo-default="' + defaultMongoUrl + '">本机 TCP</button> ' +
     '<button type="submit">保存并连接</button><p id="mongo-result" role="status"></p></form>' +
-    (settings ? '<button id="mongo-back" type="button">返回工作区</button>' : '') +
     '</main><script src="/__dopame/status.js" defer></script></html>');
 }
 
@@ -494,8 +486,8 @@ const proxy = createServer((incoming, outgoing) => {
     });
     return;
   }
-  if (incoming.method === 'GET' && incoming.url === '/__dopame/mongo-settings') {
-    connectionPage(outgoing, true);
+  if (incoming.method === 'GET' && incoming.url === '/__dopame/mongo-settings-token') {
+    sendJson(outgoing, 200, { token: setupToken });
     return;
   }
   if (incoming.method === 'POST' && incoming.url === '/__dopame/mongo-connection') {
@@ -503,7 +495,7 @@ const proxy = createServer((incoming, outgoing) => {
     return;
   }
   if (!upstream) {
-    connectionPage(outgoing, false);
+    connectionPage(outgoing);
     return;
   }
   const remote = request({ ...upstream, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {

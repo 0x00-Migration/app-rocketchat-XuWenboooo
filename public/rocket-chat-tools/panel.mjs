@@ -383,14 +383,37 @@ function display(anchor) {
   dialog.setAttribute('aria-label', '频道工具');
   dialog.style.cssText = 'color: CanvasText; background: Canvas; border: 1px solid GrayText; border-radius: 8px; width: min(620px, 88vw); padding: 16px; overflow: auto';
   dialog.append(button('关闭', () => dialog.close()), element('h2', '频道工具'));
-  dialog.append(button('MongoDB 连接设置', () => location.assign('/__dopame/mongo-settings')));
   snapshots(dialog, context);
   attachmentComparison(dialog, files);
   handover(dialog, context);
   manifest(dialog, context, files);
+  mongoSettings(dialog);
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
+}
+
+function mongoSettings(dialog) {
+  const address = element('input', '', { type: 'password', autocomplete: 'off', maxLength: 8192 });
+  const status = feedback();
+  section(dialog, 'MongoDB 连接设置', [
+    label('MongoDB 连接地址', address),
+    operation('检查并保存连接地址', status, async () => {
+      const mongoUrl = address.value.trim();
+      if (!mongoUrl) throw new Error('请输入 MongoDB 连接地址。');
+      const session = await fetch('/__dopame/mongo-settings-token', { cache: 'no-store' });
+      if (!session.ok) throw new Error('未能打开连接设置，请重试。');
+      const { token } = await session.json();
+      const response = await fetch('/__dopame/mongo-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-RocketChat-Setup': token },
+        body: JSON.stringify({ mongoUrl }),
+      });
+      status.textContent = (await response.json()).message;
+      if (response.ok) address.value = '';
+    }),
+    status,
+  ]);
 }
 
 function attach() {

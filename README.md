@@ -51,7 +51,7 @@ mongosh 'mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0&directConnection=tr
 
 上面的只读命令核对本机地址返回的副本集名和 PRIMARY。全新 MongoDB 的建库和副本集初始化由现场管理员按 MongoDB 文档完成。若官方来宾的应用沙箱无法访问现场服务的标准 socket 或本机 TCP，由现场管理员提供在该平台允许范围内可达的 MongoDB 端点。[MongoDB 副本集部署说明](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set/)
 
-需要指定地址时，在启动页找到「MongoDB 连接地址」。可选「本机 Unix socket」或「本机 TCP」，也可输入现场管理员提供的单节点副本集连接地址，点击「保存并连接」。例如本地 TCP 地址为 `mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0`。指定 Unix socket 地址时，对绝对路径进行 URL 编码，并使用 `directConnection=true`。连接地址保存在当前桌面用户的应用数据中，已有 `connection.json` 仍可读取。通过已连接工作区里的「频道工具 → MongoDB 连接设置」可检查并保存新的可达地址，正常关闭全部 Rocket.Chat 窗口后重开应用新地址。
+需要指定地址时，在启动页找到「MongoDB 连接地址」。可选「本机 Unix socket」或「本机 TCP」，也可输入现场管理员提供的单节点副本集连接地址，点击「保存并连接」。例如本地 TCP 地址为 `mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0&directConnection=true`。指定 Unix socket 时，对绝对路径进行 URL 编码。应用直接连接指定的单节点，保留 URI 中的认证和 TLS 选项。连接地址保存在当前桌面用户的应用数据中，已有 `connection.json` 仍可读取。通过已连接工作区里的「频道工具 → MongoDB 连接设置」可检查并保存新的可达地址，正常关闭全部 Rocket.Chat 窗口后重开应用新地址。
 
 应用只读检查目标副本集名称、PRIMARY 和消息集合的变更流。MongoDB 服务离线、副本集待初始化、凭据或权限错误时，启动页会显示原因并自动重试。保留当前启动窗口即可等候服务就绪，也可点击「重新检查」。启动页显示实际连接类型和进度。状态和诊断省略连接凭据。空库首次启动需要生成 Rocket.Chat 工作区配置和索引，可能持续数分钟，就绪后会自动进入管理员向导。
 

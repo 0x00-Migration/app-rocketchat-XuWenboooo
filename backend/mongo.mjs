@@ -1,6 +1,6 @@
 import { MongoClient } from 'mongodb';
 
-export const defaultMongoUrl = 'mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0';
+export const defaultMongoUrl = 'mongodb://127.0.0.1:27017/rocketchat?replicaSet=rs0&directConnection=true';
 
 export function parseMongoUrl(value) {
   if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/.test(value)) {
@@ -16,6 +16,11 @@ export function parseMongoUrl(value) {
   if (host.includes('/') && (!host.startsWith('/') || !host.endsWith('.sock') || /[\u0000-\u001f\u007f]/.test(host))) {
     throw new Error('Expected an absolute MongoDB Unix socket path.');
   }
+  // The site supplies a single node. Use the selected address even when hello advertises a different host.
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.toLowerCase() === 'directconnection') url.searchParams.delete(key);
+  }
+  url.searchParams.set('directConnection', 'true');
   return { url, replicaSet };
 }
 
