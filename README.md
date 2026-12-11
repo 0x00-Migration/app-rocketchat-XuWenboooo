@@ -164,4 +164,6 @@ Dopame FOSS 构建使用固定源码记录生成版本信息。Rocket.Chat 的�
 
 实际更换工作区的站点地址或数据库连接后，上游可能提示 `Unique ID change detected`。确认仍是原工作区时，选择 `Configuration update`，再选择 `Confirm configuration update`。
 
+已有桌面安装通过应用内连接设置切换到另一套空白 MongoDB 时，首次管理员完成本地设置后，页面可能仍停在「工作区连接方式」，同时提示工作区已就绪。若提示已就绪但页面停留在此，请关闭全部 Rocket.Chat 窗口，再从系统应用菜单打开，即可使用同一工作区和刚创建的管理员账号。
+
 Codex 用于源码迁移、构建诊断和测试证据整理。
