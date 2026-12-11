@@ -1,5 +1,5 @@
 import { createServer, request } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { constants } from 'node:fs';
 import { access, mkdir, mkdtemp, open, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
@@ -40,6 +40,7 @@ let mongoProfileLock;
 let sharedStorage = false;
 let mongoSetupDirectory;
 let initialMongoSetup = false;
+let stoppingInitialMeteor = false;
 const setupToken = randomBytes(32).toString('hex');
 const mongoAdminRequired = '只有当前工作区管理员可以更改 MongoDB 连接地址。';
 const mongoRecoveryRequired = '无法验证工作区管理员。请恢复当前 MongoDB 服务，再登录修改连接地址。';
@@ -170,7 +171,9 @@ check();
 `;
 
 const lockBusy = 75;
-const cleanStaleSocket = 'if [ -S "$UNIX_SOCKET_PATH" ] && [ ! -L "$UNIX_SOCKET_PATH" ]; then rm -- "$UNIX_SOCKET_PATH" || exit; fi; exec "$@"';
+const cleanStaleSocket = 'if [ -S "$UNIX_SOCKET_PATH" ] && [ ! -L "$UNIX_SOCKET_PATH" ]; then rm -- "$UNIX_SOCKET_PATH" || exit; fi; ' +
+  '(umask 077; printf "%s\\n" "$2" > "$1") || exit; shift 2; exec "$@"';
+const profileIdentity = mongoUrl => createHash('sha256').update(mongoUrl).digest('hex');
 
 async function defaultMongoEndpoints() {
   const sockets = new Set(['/tmp/mongodb-27017.sock',
@@ -228,6 +231,42 @@ async function markMongoWorkspace() {
   initialMongoSetup = false;
   await writeFile(join(mongoSetupDirectory, 'mongo-workspace-established'), '', { flag: 'wx', mode: 0o600 })
     .catch(error => { if (error.code !== 'EEXIST') throw error; });
+}
+
+async function bootstrapTargetChanged(mongoUrl, revision) {
+  if (!initialMongoSetup || upstream) return false;
+  if (revision !== connectionVersion) return true;
+  for (const path of new Set([profile, installedProfile].filter(Boolean))) {
+    try {
+      return parseMongoUrl(JSON.parse(await readFile(path, 'utf8')).mongoUrl).url.href !== mongoUrl;
+    } catch (error) {
+      if (error.code !== 'ENOENT') return false;
+    }
+  }
+  return false;
+}
+
+async function resetInitialMeteor() {
+  const child = meteor;
+  if (child) {
+    stoppingInitialMeteor = true;
+    await new Promise(resolve => {
+      const deadline = setTimeout(() => child.kill('SIGKILL'), 8000);
+      child.once('close', () => { clearTimeout(deadline); resolve(); });
+      child.kill('SIGTERM');
+    });
+    stoppingInitialMeteor = false;
+  }
+  meteorStartedAt = null;
+}
+
+async function publishWorkspace(socketPath, mongoUrl, revision) {
+  if (stopping || updatingConnection || await bootstrapTargetChanged(mongoUrl, revision)) return false;
+  await markMongoWorkspace();
+  if (stopping) return false;
+  upstream = { socketPath };
+  phase = 'ready';
+  return true;
 }
 
 async function mongoSettingsAccess(incoming) {
@@ -315,6 +354,9 @@ async function holdMongoProfile() {
     ...new Set([profile, installedProfile].filter(Boolean)), join(directory, 'runtime', 'meteor.lock'),
   ].map(pathExists))).some(Boolean);
   initialMongoSetup = !established && !existing;
+  if (initialMongoSetup && !pending) {
+    await writeFile(join(directory, 'mongo-initial-setup'), '', { mode: 0o600 });
+  }
 }
 
 async function saveMongoConnection(incoming, outgoing) {
@@ -366,9 +408,6 @@ async function saveMongoConnection(incoming, outgoing) {
     const activeProfile = await access(profile, constants.F_OK).then(() => true, () => false);
     const target = !activeProfile && sharedStorage ? installedProfile : profile;
     const destination = currentAccess.mode === 'setup' ? target : target + '.next';
-    if (currentAccess.mode === 'setup') {
-      await writeFile(join(mongoSetupDirectory, 'mongo-initial-setup'), '', { mode: 0o600 });
-    }
     temporary = join(dirname(target), '.mongo-connection-' + randomBytes(12).toString('hex'));
     await writeFile(temporary, JSON.stringify({ mongoUrl: configuration.url.href }) + '\n', { flag: 'wx', mode: 0o600 });
     await rename(temporary, destination);
@@ -396,7 +435,7 @@ function startMeteor(mongoUrl, socketPath, socketDirectory, loader, lockPath) {
   // The descriptor stays locked across exec. Only the owner may remove a stale socket.
   const command = lockPath ? 'flock' : executable;
   const commandArgs = lockPath ? ['-xnF', '-E', String(lockBusy), lockPath, 'sh', '-c', cleanStaleSocket,
-    'rocketchat-meteor', executable, ...args] : args;
+    'rocketchat-meteor', lockPath + '.profile', profileIdentity(mongoUrl), executable, ...args] : args;
   const child = spawn(command, commandArgs, {
     cwd: join(here, 'meteor'),
     env: {
@@ -426,11 +465,11 @@ function startMeteor(mongoUrl, socketPath, socketDirectory, loader, lockPath) {
   child.once('close', (code, signal) => {
     meteor = null;
     if (lockPath && code === lockBusy) return;
-    if (!stopping) {
+    if (!stopping && !stoppingInitialMeteor) {
       const redacted = diagnostic.replace(/mongodb(?:\+srv)?:\/\/[^\s'"<>]+/gi, '[MongoDB URI]').trim();
       console.error('Rocket.Chat service exited:', code ?? signal, redacted);
     }
-    if (phase !== 'bundle-unavailable') phase = 'meteor-exited';
+    if (!stoppingInitialMeteor && phase !== 'bundle-unavailable') phase = 'meteor-exited';
     upstream = null;
     if (!lockPath) void cleanSocket(socketPath, socketDirectory);
   });
@@ -460,15 +499,15 @@ async function boot() {
     }
     endpointType = configuration ? mongoEndpointType(configuration.url) : null;
     if (result === 'ready') {
-      await markMongoWorkspace();
       phase = 'starting';
+      const mongoUrl = configuration.url.href;
       if (sharedStorage) {
         const directory = join(installedData, 'runtime');
         const socketPath = join(directory, 'meteor.sock');
         if (Buffer.byteLength(socketPath) < 108) {
           await mkdir(directory, { recursive: true, mode: 0o700 });
-          await serveSharedMeteor(configuration.url.href, socketPath, join(directory, 'meteor.lock'), loader);
-          return;
+          if (await serveSharedMeteor(mongoUrl, socketPath, join(directory, 'meteor.lock'), loader, revision)) return;
+          continue;
         }
       }
       const parent = process.env.ACDE_APP_SOCKETS;
@@ -478,9 +517,9 @@ async function boot() {
         await cleanSocket(socketPath, socketDirectory);
         return;
       }
-      startMeteor(configuration.url.href, socketPath, socketDirectory, loader);
-      await waitForMeteor(socketPath);
-      return;
+      startMeteor(mongoUrl, socketPath, socketDirectory, loader);
+      if (await waitForMeteor(socketPath, mongoUrl, revision)) return;
+      continue;
     }
     phase = result;
     await sleep(2000);
@@ -496,14 +535,20 @@ function canConnect(socketPath) {
   });
 }
 
-async function serveSharedMeteor(mongoUrl, socketPath, lockPath, loader) {
+async function serveSharedMeteor(mongoUrl, socketPath, lockPath, loader, revision) {
+  const expectedProfile = profileIdentity(mongoUrl);
   meteorStartedAt = Date.now();
   while (!stopping) {
+    if (await bootstrapTargetChanged(mongoUrl, revision)) {
+      await resetInitialMeteor();
+      return false;
+    }
     const bound = await canConnect(socketPath);
-    if (stopping) return;
-    if (bound && (upstream || await checkWorkspace(socketPath))) {
-      upstream = { socketPath };
-      phase = 'ready';
+    if (stopping) return true;
+    const correctProfile = bound && (upstream ||
+      await readFile(lockPath + '.profile', 'utf8').then(contents => contents.trim() === expectedProfile, () => false));
+    if (correctProfile && (upstream || await checkWorkspace(socketPath))) {
+      if (!upstream) await publishWorkspace(socketPath, mongoUrl, revision);
     } else {
       if (upstream) {
         upstream = null;
@@ -517,6 +562,7 @@ async function serveSharedMeteor(mongoUrl, socketPath, lockPath, loader) {
     }
     await sleep(1500);
   }
+  return true;
 }
 
 function checkWorkspace(socketPath) {
@@ -549,17 +595,22 @@ async function cleanSocket(path, socketDirectory) {
   await rmdir(socketDirectory).catch(() => {});
 }
 
-async function waitForMeteor(socketPath) {
+async function waitForMeteor(socketPath, mongoUrl, revision) {
   const start = Date.now();
-  while (!stopping && meteor?.pid && meteor.exitCode === null) {
-    if (await checkWorkspace(socketPath) && meteor?.exitCode === null && !stopping) {
-      upstream = { socketPath };
-      phase = 'ready';
-      return;
+  while (!stopping) {
+    if (await bootstrapTargetChanged(mongoUrl, revision)) {
+      await resetInitialMeteor();
+      return false;
+    }
+    if (!meteor?.pid && !initialMongoSetup) return true;
+    if (meteor?.pid && await checkWorkspace(socketPath) && meteor?.exitCode === null &&
+        await publishWorkspace(socketPath, mongoUrl, revision)) {
+      return true;
     }
     if (Date.now() - start > 120000 && meteor) phase = 'meteor-slow';
     await sleep(1000);
   }
+  return true;
 }
 
 function connectionPage(outgoing) {
@@ -584,7 +635,7 @@ const proxy = createServer((incoming, outgoing) => {
   if (incoming.method === 'GET' && incoming.url === '/__dopame/ready') {
     sendJson(outgoing, upstream ? 200 : 503, {
       state: upstream ? 'ready' : phase, message: messages[phase], startedAt: meteorStartedAt, endpointType,
-      canConfigure: initialMongoSetup && meteorStartedAt === null,
+      canConfigure: initialMongoSetup && !upstream,
     });
     return;
   }
